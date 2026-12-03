@@ -1,0 +1,100 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, label: Mac-AppleSilicon, tools: macos-arm64 }
+          - { os: macos-15-intel, label: Mac-Intel, tools: macos-x64 }
+          - { os: windows-latest, label: Windows, tools: windows-x64 }
+          - { os: ubuntu-22.04, label: Linux, tools: linux-x64 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install Tk (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libtk8.6
+
+      - name: Install Python packages
+        run: python -m pip install -r requirements.txt pyinstaller pytest
+
+      - name: Unit tests
+        run: python -m pytest -q
+
+      - name: Fetch redumper
+        run: |
+          python packaging/fetch_tools.py ${{ matrix.tools }}
+          python -c "import subprocess; from adi.common import find_redumper; subprocess.run([find_redumper(), '--version'], check=True)"
+
+      - name: Build
+        run: python -m PyInstaller --noconfirm packaging/adi.spec
+
+      - name: Self-test the build
+        run: |
+          case "$RUNNER_OS" in
+            macOS)   APP="dist/Ashley's Disk Imager.app/Contents/MacOS/Ashley's Disk Imager" ;;
+            Windows) APP="dist/Ashley's Disk Imager.exe" ;;
+            Linux)   APP="dist/ashleys-disk-imager" ;;
+          esac
+          "$APP" --self-test selftest.txt || STATUS=$?
+          cat selftest.txt
+          exit ${STATUS:-0}
+
+      - name: Package
+        run: |
+          VERSION=$(python -c "import adi; print(adi.__version__)")
+          OUT="Ashleys-Disk-Imager-$VERSION-${{ matrix.label }}"
+          mkdir -p out
+          case "$RUNNER_OS" in
+            macOS)   ditto -c -k --keepParent "dist/Ashley's Disk Imager.app" "out/$OUT.zip" ;;
+            Windows) cp "dist/Ashley's Disk Imager.exe" "out/$OUT.exe" ;;
+            Linux)   tar czf "out/$OUT.tar.gz" -C dist ashleys-disk-imager ;;
+          esac
+          ls -la out
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.label }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish the downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -la out
+          gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" \
+            --title "Ashley's Disk Imager ${GITHUB_REF_NAME#v}" --prerelease \
+            --notes "Downloads for Mac (Apple Silicon or Intel), Windows and Linux. See the README for which one to pick and how to open it the first time."
