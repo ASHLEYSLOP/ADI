@@ -1,0 +1,93 @@
+"""`--self-test [OUTFILE]`: checks a build has everything it needs. Used by CI.
+
+It doesn't need a drive: it checks the bundled tools are there, the drive scan
+runs, Greaseweazle's tool starts, and the built-in copier copies a test image.
+"""
+
+import os
+import random
+import subprocess
+import sys
+import tempfile
+
+from adi.common import (APP_NAME, IS_WIN, NO_WINDOW, VERSION, find_redumper, os_description,
+                        redumper_version, self_command)
+
+
+def self_test(args):
+    lines, ok = [], True
+
+    def check(label, fn):
+        nonlocal ok
+        try:
+            lines.append(f"ok    {label}: {fn()}")
+        except Exception as e:
+            ok = False
+            lines.append(f"FAIL  {label}: {type(e).__name__}: {e}")
+
+    lines.append(f"{APP_NAME} {VERSION} on {os_description()}")
+
+    def tk_check():
+        import tkinter
+        return f"Tk {tkinter.Tcl().eval('info patchlevel')}"
+
+    def redumper_check():
+        exe = find_redumper()
+        if not exe:
+            raise FileNotFoundError("redumper is not bundled")
+        if not IS_WIN and not os.access(exe, os.X_OK):
+            raise PermissionError(f"{exe} is not executable")
+        return f"{redumper_version()} at {exe}"
+
+    def scan_check():
+        from adi import devices
+        found = devices.scan()
+        return (f"{len(found.targets)} disk(s): {[t.describe() for t in found.targets]}; "
+                f"empty drives: {found.empty_drives}")
+
+    def gw_check():
+        import greaseweazle
+        log = os.path.join(tempfile.mkdtemp(), "gw.txt")
+        subprocess.run(self_command("--gw", log, "read", "--help"), timeout=60,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
+        with open(log, encoding="utf-8") as f:
+            text = f.read()
+        if "usage" not in text.lower():
+            raise RuntimeError(f"unexpected gw output: {text[:200]!r}")
+        return f"Greaseweazle {greaseweazle.__version__} runs"
+
+    def copier_check():
+        from adi.rawdev import PosixDevice
+        from adi.rescue import rescue_copy
+        folder = tempfile.mkdtemp()
+        src, dst = os.path.join(folder, "src.img"), os.path.join(folder, "dst.img")
+        data = random.Random(1).randbytes(1474560)
+        with open(src, "wb") as f:
+            f.write(data)
+        dev = PosixDevice(src, "removable")
+        try:
+            result = rescue_copy(dev, dst)
+        finally:
+            dev.close()
+        with open(dst, "rb") as f:
+            if f.read() != data or result.bad:
+                raise RuntimeError("copy differs")
+        return "copied a 1.44 MB test image exactly"
+
+    check("Tk", tk_check)
+    check("redumper", redumper_check)
+    check("drive scan", scan_check)
+    check("Greaseweazle", gw_check)
+    check("built-in copier", copier_check)
+    lines.append("ALL OK" if ok else "SOME CHECKS FAILED")
+    text = "\n".join(lines) + "\n"
+    if args:
+        with open(args[0], "w", encoding="utf-8") as f:
+            f.write(text)
+    if sys.stdout:
+        try:
+            sys.stdout.write(text)
+        except OSError:
+            pass
+    return 0 if ok else 1

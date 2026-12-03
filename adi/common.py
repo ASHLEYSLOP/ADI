@@ -1,0 +1,197 @@
+"""Things every part of ADI shares: platform flags, the Target record, names and paths."""
+
+import base64
+import datetime
+import json
+import os
+import platform
+import re
+import subprocess
+import sys
+from dataclasses import asdict, dataclass, field
+
+from adi import __version__
+
+APP_NAME = "Ashley's Disk Imager"
+VERSION = __version__
+
+IS_MAC = sys.platform == "darwin"
+IS_WIN = sys.platform == "win32"
+IS_LINUX = sys.platform.startswith("linux")
+
+# Keeps console tools from flashing a black window on Windows.
+NO_WINDOW = 0x08000000 if IS_WIN else 0
+
+
+class Cancelled(Exception):
+    """The person closed the window while imaging."""
+
+
+class DiskGone(Exception):
+    """The disk or drive went away partway through."""
+
+
+class UserError(Exception):
+    """A problem the window explains in plain words. `code` picks the message."""
+
+    def __init__(self, code, detail=""):
+        super().__init__(f"{code}: {detail}")
+        self.code = code
+        self.detail = detail
+
+
+@dataclass
+class Target:
+    """One disk we could image."""
+
+    kind: str          # "optical" (CD/DVD), "removable" (floppy, Zip, card) or "flux" (Greaseweazle)
+    id: str            # macOS "disk4", Windows "E:", Linux "/dev/sr0", Greaseweazle serial port
+    name: str          # friendly kind, such as "CD or DVD"
+    model: str = ""    # the drive's make and model, if known
+    label: str = ""    # the disk's volume label, if any
+    size: int = 0      # bytes, 0 if unknown
+    extra: dict = field(default_factory=dict)
+
+    def encode(self):
+        return base64.urlsafe_b64encode(json.dumps(asdict(self)).encode()).decode()
+
+    @classmethod
+    def decode(cls, text):
+        return cls(**json.loads(base64.urlsafe_b64decode(text.encode())))
+
+    def describe(self):
+        """One line for the "which disk?" chooser."""
+        bits = [self.name]
+        if self.label:
+            bits.append(f"“{self.label}”")
+        size = human_size(self.size)
+        if size:
+            bits.append(f"({size})")
+        return " ".join(bits)
+
+
+def friendly_kind(kind, size=0, model=""):
+    m = (model or "").lower()
+    if kind == "optical":
+        return "CD or DVD"
+    if kind == "flux":
+        return "Floppy disk (Greaseweazle)"
+    if 0 < size <= 3_000_000 or "floppy" in m or "ufd" in m or " fd" in f" {m}":
+        return "Floppy disk"
+    if "zip" in m:
+        return "Zip disk"
+    if "jaz" in m:
+        return "Jaz disk"
+    if "ls-120" in m or "superdisk" in m:
+        return "SuperDisk"
+    return "Memory card or USB stick"
+
+
+def default_base(target):
+    """File name to use when the disk has no label."""
+    return {"CD or DVD": "CD", "Floppy disk": "Floppy",
+            "Floppy disk (Greaseweazle)": "Floppy"}.get(target.name, "Disk")
+
+
+def human_size(n):
+    if not n or n <= 0:
+        return ""
+    for unit, div in (("GB", 1e9), ("MB", 1e6), ("KB", 1e3)):
+        if n >= div:
+            v = n / div
+            return f"{v:.1f} {unit}" if v < 10 else f"{v:.0f} {unit}"
+    return f"{n} bytes"
+
+
+_UNSAFE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
+             *(f"LPT{i}" for i in range(1, 10))}
+
+
+def safe_name(text, fallback):
+    """Makes a disk label safe to use as a file name on every system."""
+    s = _UNSAFE.sub(" ", text or "")
+    s = re.sub(r"\s+", " ", s).strip().strip(".").strip()
+    s = s[:40].strip()
+    if s.upper() in _RESERVED:
+        s = ""
+    return s or fallback
+
+
+def stamp(when=None):
+    return (when or datetime.datetime.now()).strftime("%Y-%m-%d %H-%M")
+
+
+def resource_root():
+    """Where bundled files (vendor/, assets/) live, frozen or not."""
+    if getattr(sys, "frozen", False):
+        return getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def self_command(*args):
+    """The command line that runs this program again with `args`."""
+    if getattr(sys, "frozen", False):
+        return [sys.executable, *args]
+    return [sys.executable, os.path.join(resource_root(), "ADI.py"), *args]
+
+
+def redumper_root():
+    return os.path.join(resource_root(), "vendor", "redumper")
+
+
+def find_redumper(root=None):
+    name = "redumper.exe" if IS_WIN else "redumper"
+    for dirpath, _dirs, files in os.walk(root or redumper_root()):
+        if name in files:
+            return os.path.join(dirpath, name)
+    return None
+
+
+def redumper_version():
+    try:
+        with open(os.path.join(redumper_root(), "VERSION"), encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return "unknown version"
+
+
+def downloads_dir():
+    if IS_WIN:
+        try:
+            from adi import winapi
+            return winapi.downloads_folder()
+        except Exception:
+            pass
+    elif IS_LINUX:
+        try:
+            p = subprocess.run(["xdg-user-dir", "DOWNLOAD"], capture_output=True,
+                               text=True, timeout=5).stdout.strip()
+            if p and os.path.isdir(p):
+                return p
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return os.path.join(os.path.expanduser("~"), "Downloads")
+
+
+def run_quiet(cmd, timeout=60):
+    """Runs a short command and returns (exit code, output). Never raises."""
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+                           stdin=subprocess.DEVNULL, creationflags=NO_WINDOW,
+                           errors="replace")
+        return p.returncode, (p.stdout or "") + (p.stderr or "")
+    except (OSError, subprocess.SubprocessError) as e:
+        return -1, str(e)
+
+
+def os_description():
+    if IS_MAC:
+        return f"macOS {platform.mac_ver()[0]} ({platform.machine()})"
+    if IS_WIN:
+        return f"Windows {platform.version()} ({platform.machine()})"
+    try:
+        name = platform.freedesktop_os_release().get("PRETTY_NAME", "Linux")
+    except OSError:
+        name = "Linux"
+    return f"{name}, kernel {platform.release()} ({platform.machine()})"

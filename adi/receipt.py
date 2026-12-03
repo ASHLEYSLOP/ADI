@@ -1,0 +1,96 @@
+"""The "About this image.txt" file saved next to every image: what, when, how, checksums."""
+
+import hashlib
+import os
+import zlib
+
+from adi.common import APP_NAME, VERSION, human_size
+
+RECEIPT_NAME = "About this image.txt"
+
+
+def hash_file(path, on_bytes=None):
+    md5 = hashlib.md5(usedforsecurity=False)
+    sha1 = hashlib.sha1(usedforsecurity=False)
+    crc = 0
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(1 << 20)
+            if not chunk:
+                break
+            md5.update(chunk)
+            sha1.update(chunk)
+            crc = zlib.crc32(chunk, crc)
+            if on_bytes:
+                on_bytes(len(chunk))
+    return {"crc32": f"{crc & 0xFFFFFFFF:08x}", "md5": md5.hexdigest(), "sha1": sha1.hexdigest()}
+
+
+def list_files(folder):
+    out = []
+    for dirpath, _dirs, files in os.walk(folder):
+        for name in sorted(files):
+            if name == RECEIPT_NAME and dirpath == folder:
+                continue
+            full = os.path.join(dirpath, name)
+            out.append((os.path.relpath(full, folder), full))
+    return sorted(out)
+
+
+def write_receipt(folder, info, on_progress=None):
+    """`info` keys: target, status, method, description, bad_bytes, started, finished,
+    os, attempts (list of (title, status, note)), problem (bool)."""
+    files = list_files(folder)
+    total = sum(os.path.getsize(full) for _, full in files) or 1
+    done = [0]
+
+    def tick(n):
+        done[0] += n
+        if on_progress:
+            on_progress(done[0] / total)
+
+    hashed = [(rel, os.path.getsize(full), hash_file(full, tick)) for rel, full in files]
+    t = info["target"]
+
+    lines = [f"{APP_NAME} {VERSION}", ""]
+    if info.get("problem"):
+        lines += ["PROBLEM REPORT: this disk could not be read by any method.",
+                  "The notes below say what each method ran into.", ""]
+    disk = t.name + (f", labelled “{t.label}”" if t.label else "")
+    lines.append(f"Disk:          {disk}")
+    if t.size:
+        lines.append(f"Size:          {t.size:,} bytes ({human_size(t.size)})")
+    lines.append(f"Drive:         {t.model or 'unknown model'} ({t.id})")
+    lines.append(f"Computer:      {info['os']}")
+    lines.append(f"Started:       {info['started']:%Y-%m-%d %H:%M:%S}")
+    lines.append(f"Finished:      {info['finished']:%Y-%m-%d %H:%M:%S}")
+    if not info.get("problem"):
+        lines.append(f"Made with:     {info['method']}")
+        lines.append(f"Image type:    {info['description']}")
+        if info["status"] == "complete":
+            lines.append("Result:        COMPLETE. Every part of the disk was read.")
+        else:
+            lines.append(f"Result:        INCOMPLETE. About {human_size(info['bad_bytes']) or 'some'}"
+                         " could not be read; those parts are filled with zeros.")
+    lines += ["", "Methods tried, in order:"]
+    for i, (title, status, note) in enumerate(info["attempts"], 1):
+        word = {"complete": "worked", "partial": "partly worked", "failed": "failed"}[status]
+        lines.append(f"  {i}. {title}: {word}" + (f" ({note})" if note else ""))
+    if any(rel.startswith("Other attempts") for rel, _, _ in hashed):
+        lines += ["", "“Other attempts” holds incomplete copies from methods that only partly",
+                  "worked. They may have parts the main image is missing."]
+    lines += ["", "Files:"]
+    for rel, size, h in hashed:
+        lines.append(f"  {rel}")
+        lines.append(f"      {size:,} bytes  CRC32 {h['crc32']}  MD5 {h['md5']}")
+        lines.append(f"      SHA-1 {h['sha1']}")
+    if not hashed:
+        lines.append("  (none)")
+    if not info.get("problem"):
+        lines += ["", "ADI never writes to the disk. Images are read-only copies of every sector,",
+                  "so deleted files and unused space are included."]
+    lines.append("")
+    path = os.path.join(folder, RECEIPT_NAME)
+    with open(path, "w", encoding="utf-8", newline="\r\n") as f:
+        f.write("\n".join(lines))
+    return path

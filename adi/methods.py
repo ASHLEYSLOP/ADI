@@ -1,0 +1,459 @@
+"""The ways ADI can read a disk, and the order it tries them in.
+
+Each method writes into its own folder and returns an Outcome: "complete",
+"partial" (some sectors unreadable) or "failed". The worker tries them in order
+and stops at the first complete one.
+"""
+
+import os
+import re
+import shutil
+import stat
+import subprocess
+import threading
+import time
+
+from adi import rawdev
+from adi.common import (IS_LINUX, IS_MAC, IS_WIN, NO_WINDOW, Cancelled, find_redumper,
+                        redumper_root, redumper_version, self_command)
+from adi.rescue import rescue_copy, write_bad_sector_map
+
+
+class Outcome:
+    def __init__(self, status, note="", bad_bytes=0, description=""):
+        self.status = status          # "complete", "partial" or "failed"
+        self.note = note              # short technical detail for the receipt
+        self.bad_bytes = bad_bytes    # unreadable bytes, for picking the best partial copy
+        self.description = description
+        self.dir = None
+        self.method = None
+
+
+class Method:
+    id = "method"
+    title = "method"
+
+    def available(self, target):
+        return True
+
+    def run(self, job, out):
+        raise NotImplementedError
+
+
+def chain_for(target):
+    """Every method that can read this disk, best first."""
+    if target.kind == "flux":
+        # The usual Greaseweazle cable setups: PC drive A or B, or Shugart unit 0 or 1.
+        methods = [GreaseweazleRead(d) for d in ("A", "B", "0", "1")]
+    else:
+        methods = []
+        if target.kind == "optical":
+            methods.append(Redumper())
+            if IS_LINUX:
+                methods.append(Cdrdao())
+        methods += [RescueCopy("primary"), RescueCopy("alternate")]
+        if IS_MAC:
+            methods.append(HdiutilCopy())
+        if IS_LINUX:
+            methods += [Ddrescue(), DdCopy()]
+    return [m for m in methods if m.available(target)]
+
+
+# ---------------------------------------------------------------- running tools
+
+def run_tool(job, cmd, log_path, parse=None, cwd=None, child_writes_log=False):
+    """Runs a command-line tool, keeping its output in `log_path`.
+
+    `parse(text)` is called with each line (or progress update) as it arrives.
+    Stops the tool and raises Cancelled if the person closes the window.
+    """
+    lines_done = threading.Event()
+
+    def feed(buffer):
+        parts = re.split(r"[\r\n]", buffer)
+        for part in parts[:-1]:
+            if part.strip() and parse:
+                try:
+                    parse(part)
+                except Exception:
+                    pass
+        return parts[-1]
+
+    if child_writes_log:
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, cwd=cwd, creationflags=NO_WINDOW)
+
+        def tail():
+            pending, pos = "", 0
+            while True:
+                finished = proc.poll() is not None
+                try:
+                    with open(log_path, encoding="utf-8", errors="replace") as f:
+                        f.seek(pos)
+                        chunk = f.read()
+                        pos = f.tell()
+                except OSError:
+                    chunk = ""
+                if chunk:
+                    pending = feed(pending + chunk)
+                elif finished:
+                    break
+                else:
+                    time.sleep(0.3)
+            lines_done.set()
+        threading.Thread(target=tail, daemon=True).start()
+    else:
+        logf = open(log_path, "wb")
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, cwd=cwd, creationflags=NO_WINDOW)
+
+        def pump():
+            pending = ""
+            while True:
+                chunk = proc.stdout.read1(65536)
+                if not chunk:
+                    break
+                logf.write(chunk)
+                logf.flush()
+                pending = feed(pending + chunk.decode("utf-8", "replace"))
+            logf.close()
+            lines_done.set()
+        threading.Thread(target=pump, daemon=True).start()
+
+    while proc.poll() is None:
+        if job.cancelled():
+            proc.terminate()
+            try:
+                proc.wait(5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            raise Cancelled()
+        time.sleep(0.25)
+    lines_done.wait(10)
+    return proc.returncode
+
+
+def last_lines(path, count=3, pattern=None):
+    """The last few (matching) lines of a log, for the receipt."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return ""
+    lines = [l.strip() for l in re.split(r"[\r\n]", text) if l.strip()]
+    if pattern:
+        lines = [l for l in lines if re.search(pattern, l, re.I)] or lines
+    return " / ".join(lines[-count:])[:500]
+
+
+def percent_parser(job, regex, scale=100.0):
+    def parse(line):
+        m = re.search(regex, line)
+        if m:
+            job.progress(min(float(m.group(1)) / scale, 1.0))
+    return parse
+
+
+# ---------------------------------------------------------------- redumper (CD/DVD)
+
+class Redumper(Method):
+    """redumper: the dumper redump.org uses. BIN/CUE with every track and session."""
+
+    id = "redumper"
+    title = "redumper"
+
+    def available(self, target):
+        return target.kind == "optical" and find_redumper() is not None
+
+    def run(self, job, out):
+        exe = self._prepare(job.work)
+        base = job.base
+        image = [f"--image-path={out}", f"--image-name={base}"]
+        drive = self._drive(job.target)
+        drive_opt = [f"--drive={drive}"] if drive else []
+        self.errors = 0
+        parse = self._parser(job)
+
+        log = job.log_path("redumper-disc")
+        rc = run_tool(job, [exe, "disc", "--retries=20", *drive_opt, *image], log, parse, cwd=out)
+        if rc == 0 and self._has_image(out, base):
+            return Outcome("complete", description=self._describe(out, base))
+        note = last_lines(log, 2, r"error|warning")
+
+        if self._has_dump(out, base):
+            # The dump finished with errors: go over the bad parts again, then split.
+            job.progress(None, stubborn=True)
+            run_tool(job, [exe, "refine", "--retries=20", *drive_opt, *image],
+                     job.log_path("redumper-refine"), parse, cwd=out)
+            rc = run_tool(job, [exe, "split", *image], job.log_path("redumper-split"), cwd=out)
+            if rc == 0 and self._has_image(out, base):
+                return Outcome("complete", description=self._describe(out, base))
+            run_tool(job, [exe, "split", "--force-split", *image],
+                     job.log_path("redumper-force-split"), cwd=out)
+            if self._has_image(out, base):
+                bad = self._error_bytes(log) or 2352
+                return Outcome("partial", bad_bytes=bad, note=note,
+                               description=self._describe(out, base)
+                               + "; some sectors had read errors (split with --force-split)")
+        return Outcome("failed", note=note or f"redumper exited with code {rc}")
+
+    def _prepare(self, work):
+        exe = find_redumper()
+        if not IS_MAC:
+            return exe
+        # macOS blocks redumper's drive access when it runs from a privacy-protected
+        # folder (Downloads, Desktop, Documents), where this app may well be. Run a copy.
+        dest = os.path.join(work, "_tools", "redumper")
+        shutil.copytree(redumper_root(), dest, symlinks=True, dirs_exist_ok=True)
+        copied = find_redumper(dest)
+        os.chmod(copied, os.stat(copied).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        return copied
+
+    @staticmethod
+    def _drive(target):
+        if IS_LINUX:
+            # redumper wants the SCSI generic node (/dev/sgN) for a CD drive.
+            name = os.path.basename(target.id)
+            sg = f"/sys/class/block/{name}/device/scsi_generic"
+            try:
+                return "/dev/" + sorted(os.listdir(sg))[0]
+            except (OSError, IndexError):
+                return target.id
+        return target.id  # "disk4" on macOS, "E:" on Windows
+
+    def _parser(self, job):
+        def parse(line):
+            m = re.search(r"\[\s*(\d+)%\]", line)
+            errors = sum(int(x) for x in re.findall(r"(?:SCSIs?|C2s?|EDC): (\d+)", line))
+            if m:
+                job.progress(int(m.group(1)) / 100, stubborn=errors > 0)
+        return parse
+
+    @staticmethod
+    def _has_image(out, base):
+        cue, iso = os.path.join(out, base + ".cue"), os.path.join(out, base + ".iso")
+        return (os.path.exists(cue) and any(f.endswith(".bin") for f in os.listdir(out))) \
+            or (os.path.exists(iso) and os.path.getsize(iso) > 0)
+
+    @staticmethod
+    def _has_dump(out, base):
+        return any(f.startswith(base) and f.endswith((".scram", ".state", ".iso"))
+                   for f in os.listdir(out))
+
+    @staticmethod
+    def _error_bytes(log):
+        try:
+            with open(log, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            return 0
+        samples = sum(int(x) for x in re.findall(r"^\s*(?:SCSI|C2): (\d+) samples", text, re.M)[-2:])
+        return samples * 4
+
+    @staticmethod
+    def _describe(out, base):
+        version = f"redumper {redumper_version()}"
+        cue = os.path.join(out, base + ".cue")
+        if os.path.exists(cue):
+            with open(cue, encoding="utf-8", errors="replace") as f:
+                tracks = re.findall(r"TRACK \d+ (\S+)", f.read())
+            audio = sum(1 for t in tracks if t == "AUDIO")
+            what = f"BIN/CUE, {len(tracks)} track{'s' if len(tracks) != 1 else ''}"
+            if audio:
+                what += f" ({audio} audio)"
+            return f"{what}, made with {version}"
+        return f"ISO, made with {version}"
+
+
+# ---------------------------------------------------------------- ADI's own copier
+
+class RescueCopy(Method):
+    """Reads every sector straight off the device, retrying bad ones."""
+
+    def __init__(self, variant="primary"):
+        self.variant = variant
+        self.id = "rescue" if variant == "primary" else "rescue-alt"
+        self.title = ("built-in sector copy" if variant == "primary"
+                      else "built-in sector copy (second device path)")
+
+    def available(self, target):
+        return target.kind in ("optical", "removable") and \
+            rawdev.device_path(target, self.variant) is not None
+
+    def run(self, job, out):
+        path = rawdev.device_path(job.target, self.variant)
+        optical = job.target.kind == "optical"
+        image = os.path.join(out, job.base + (".iso" if optical else ".img"))
+        dev = rawdev.open_device(path, job.target.kind)
+        try:
+            result = rescue_copy(dev, image,
+                                 on_progress=lambda f, s: job.progress(f, stubborn=s),
+                                 check_cancel=job.check_cancel,
+                                 retries=2 if optical else 3)
+        finally:
+            dev.close()
+        kind = "ISO (data only, 2048-byte sectors)" if optical else "raw sector image"
+        desc = (f"{kind}: {result.sectors:,} sectors of {result.sector_size} bytes "
+                f"read from {path} by ADI's own copier")
+        if result.nothing_read:
+            os.remove(image)
+            return Outcome("failed", note=f"no sector of {path} could be read")
+        if result.bad:
+            write_bad_sector_map(os.path.join(out, job.base + " unreadable sectors.txt"),
+                                 result, path)
+            return Outcome("partial", bad_bytes=result.bad_bytes, description=desc,
+                           note=f"{len(result.bad):,} unreadable sectors, filled with zeros")
+        return Outcome("complete", description=desc)
+
+
+# ---------------------------------------------------------------- macOS: hdiutil
+
+class HdiutilCopy(Method):
+    id = "hdiutil"
+    title = "macOS hdiutil"
+
+    def available(self, target):
+        return IS_MAC and target.kind in ("optical", "removable") and \
+            not target.extra.get("path") and shutil.which("hdiutil") is not None
+
+    def run(self, job, out):
+        stem = os.path.join(out, job.base)
+        log = job.log_path("hdiutil")
+        rc = run_tool(job, ["hdiutil", "create", "-puppetstrings", "-srcdevice",
+                            f"/dev/{job.target.id}", "-format", "UDTO", "-o", stem],
+                      log, percent_parser(job, r"PERCENT:([\d.]+)"))
+        cdr = stem + ".cdr"
+        if rc == 0 and os.path.exists(cdr):
+            ext = ".iso" if job.target.kind == "optical" else ".img"
+            os.replace(cdr, stem + ext)
+            return Outcome("complete", description="raw sector image made with macOS hdiutil "
+                                                   "(UDTO format)")
+        if os.path.exists(cdr):
+            os.remove(cdr)
+        return Outcome("failed", note=last_lines(log, 2) or f"hdiutil exited with code {rc}")
+
+
+# ---------------------------------------------------------------- Linux tools
+
+class Cdrdao(Method):
+    id = "cdrdao"
+    title = "cdrdao"
+
+    def available(self, target):
+        return IS_LINUX and target.kind == "optical" and shutil.which("cdrdao") is not None
+
+    def run(self, job, out):
+        stem = os.path.join(out, job.base)
+        log = job.log_path("cdrdao")
+        rc = run_tool(job, ["cdrdao", "read-cd", "--read-raw", "--device", job.target.id,
+                            "--datafile", stem + ".bin", stem + ".toc"], log)
+        if rc == 0 and os.path.exists(stem + ".bin"):
+            if shutil.which("toc2cue"):
+                run_tool(job, ["toc2cue", stem + ".toc", stem + ".cue"], job.log_path("toc2cue"))
+            return Outcome("complete", description="BIN/TOC made with cdrdao (raw mode)")
+        return Outcome("failed", note=last_lines(log, 2, r"error") or f"cdrdao exited with code {rc}")
+
+
+class Ddrescue(Method):
+    id = "ddrescue"
+    title = "GNU ddrescue"
+
+    def available(self, target):
+        return IS_LINUX and shutil.which("ddrescue") is not None
+
+    def run(self, job, out):
+        optical = job.target.kind == "optical"
+        image = os.path.join(out, job.base + (".iso" if optical else ".img"))
+        mapfile = os.path.join(out, job.base + " ddrescue map.txt")
+        rc = run_tool(job, ["ddrescue", "-r3", "-b", "2048" if optical else "512",
+                            job.target.id, image, mapfile], job.log_path("ddrescue"),
+                      percent_parser(job, r"pct rescued:\s*([\d.]+)%"))
+        bad = _ddrescue_bad_bytes(mapfile)
+        if rc == 0 and os.path.exists(image) and bad == 0:
+            return Outcome("complete", description="raw sector image made with GNU ddrescue")
+        if os.path.exists(image) and os.path.getsize(image) > 0 and bad is not None:
+            return Outcome("partial", bad_bytes=bad or 1, description="raw sector image made "
+                           "with GNU ddrescue", note=f"{bad:,} bytes unreadable (see the map file)")
+        return Outcome("failed", note=f"ddrescue exited with code {rc}")
+
+
+def _ddrescue_bad_bytes(mapfile):
+    try:
+        with open(mapfile, encoding="utf-8", errors="replace") as f:
+            lines = [l.split() for l in f if l.strip() and not l.startswith("#")]
+    except OSError:
+        return None
+    bad = 0
+    for parts in lines[1:]:  # the first line is the current position
+        if len(parts) >= 3 and parts[2] != "+":
+            bad += int(parts[1], 0)
+    return bad
+
+
+class DdCopy(Method):
+    id = "dd"
+    title = "dd"
+
+    def available(self, target):
+        return IS_LINUX and shutil.which("dd") is not None
+
+    def run(self, job, out):
+        optical = job.target.kind == "optical"
+        image = os.path.join(out, job.base + (".iso" if optical else ".img"))
+        log = job.log_path("dd")
+        size = job.target.size or 1
+        rc = run_tool(job, ["dd", f"if={job.target.id}", f"of={image}",
+                            f"bs={2048 if optical else 512}", "conv=noerror,sync",
+                            "status=progress"], log,
+                      percent_parser(job, r"^(\d+) bytes", scale=size))
+        errors = 0
+        try:
+            with open(log, encoding="utf-8", errors="replace") as f:
+                errors = f.read().count("error reading")
+        except OSError:
+            pass
+        if not os.path.exists(image) or os.path.getsize(image) == 0:
+            return Outcome("failed", note=last_lines(log, 2) or f"dd exited with code {rc}")
+        if rc == 0 and errors == 0:
+            return Outcome("complete", description="raw sector image made with dd")
+        return Outcome("partial", bad_bytes=max(errors, 1) * (2048 if optical else 512),
+                       description="raw sector image made with dd (conv=noerror,sync)",
+                       note=f"{errors} read errors, filled with zeros")
+
+
+# ---------------------------------------------------------------- Greaseweazle (flux)
+
+class GreaseweazleRead(Method):
+    """A raw magnetic flux read through a Greaseweazle: every bit, any format."""
+
+    def __init__(self, drive):
+        self.drive = drive
+        self.id = f"greaseweazle-{drive}"
+        self.title = f"Greaseweazle, drive {drive}"
+
+    def available(self, target):
+        return target.kind == "flux"
+
+    def run(self, job, out):
+        scp = os.path.join(out, job.base + ".scp")
+        log = os.path.join(out, job.base + " greaseweazle log.txt")
+        cmd = self_command("--gw", log, "read", "--device", job.target.id,
+                           "--drive", self.drive, "--revs", "3", scp)
+
+        def parse(line):
+            m = re.match(r"T(\d+)\.(\d+)", line)
+            if m:
+                job.progress(min((int(m.group(1)) * 2 + int(m.group(2)) + 1) / 164, 1.0))
+
+        rc = run_tool(job, cmd, log, parse, child_writes_log=True)
+        note = last_lines(log, 2, r"error|fatal|fail")
+        desc = ("raw flux, SuperCard Pro (.scp) format, 3 revolutions per track, "
+                f"cylinders 0-81, both sides, Greaseweazle drive {self.drive}")
+        if rc == 0 and os.path.exists(scp) and os.path.getsize(scp) > 0:
+            return Outcome("complete", description=desc)
+        if os.path.exists(scp) and os.path.getsize(scp) > 0:
+            return Outcome("partial", bad_bytes=1 << 30, description=desc, note=note)
+        return Outcome("failed", note=note or f"gw exited with code {rc}")
+
+
+NO_INDEX_PATTERN = re.compile(r"no index|not ready|track 0", re.I)

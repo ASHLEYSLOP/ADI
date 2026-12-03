@@ -1,0 +1,2 @@
+pyserial==3.5
+greaseweazle @ git+https://github.com/keirf/greaseweazle@v1.23

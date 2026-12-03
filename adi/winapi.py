@@ -1,0 +1,338 @@
+"""Windows-only helpers, written with ctypes so ADI needs no extra packages.
+
+Covers: listing removable and CD drives, reading a drive sector by sector,
+ejecting a disc, finding the Downloads folder, and asking for admin rights (UAC).
+"""
+
+import ctypes
+import struct
+import subprocess
+from ctypes import wintypes
+
+k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+ole32 = ctypes.WinDLL("ole32")
+
+GENERIC_READ = 0x80000000
+FILE_READ_ATTRIBUTES = 0x80
+FILE_SHARE_READ, FILE_SHARE_WRITE = 1, 2
+OPEN_EXISTING = 3
+INVALID_HANDLE = ctypes.c_void_p(-1).value
+
+DRIVE_REMOVABLE, DRIVE_CDROM = 2, 5
+FILE_DEVICE_CD_ROM, FILE_DEVICE_DISK, FILE_DEVICE_DVD = 0x02, 0x07, 0x33
+
+IOCTL_DISK_GET_DRIVE_GEOMETRY = 0x00070000
+IOCTL_DISK_GET_DRIVE_GEOMETRY_EX = 0x000700A0
+IOCTL_DISK_GET_LENGTH_INFO = 0x0007405C
+IOCTL_CDROM_GET_DRIVE_GEOMETRY = 0x0002404C
+IOCTL_STORAGE_CHECK_VERIFY2 = 0x002D0800
+IOCTL_STORAGE_GET_DEVICE_NUMBER = 0x002D1080
+IOCTL_STORAGE_QUERY_PROPERTY = 0x002D1400
+IOCTL_STORAGE_EJECT_MEDIA = 0x002D4808
+FSCTL_ALLOW_EXTENDED_DASD_IO = 0x00090083
+
+MEM_COMMIT, MEM_RESERVE, MEM_RELEASE, PAGE_READWRITE = 0x1000, 0x2000, 0x8000, 0x04
+
+k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                            wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+k32.CreateFileW.restype = wintypes.HANDLE
+k32.DeviceIoControl.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+                                wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+                                wintypes.LPVOID]
+k32.DeviceIoControl.restype = wintypes.BOOL
+k32.ReadFile.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
+                         ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID]
+k32.ReadFile.restype = wintypes.BOOL
+k32.CloseHandle.argtypes = [wintypes.HANDLE]
+k32.GetDriveTypeW.argtypes = [wintypes.LPCWSTR]
+k32.GetLogicalDrives.restype = wintypes.DWORD
+k32.GetVolumeInformationW.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD,
+                                      wintypes.LPVOID, wintypes.LPVOID, wintypes.LPVOID,
+                                      wintypes.LPWSTR, wintypes.DWORD]
+k32.GetDiskFreeSpaceExW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_ulonglong),
+                                    ctypes.POINTER(ctypes.c_ulonglong),
+                                    ctypes.POINTER(ctypes.c_ulonglong)]
+k32.VirtualAlloc.argtypes = [wintypes.LPVOID, ctypes.c_size_t, wintypes.DWORD, wintypes.DWORD]
+k32.VirtualAlloc.restype = wintypes.LPVOID
+k32.VirtualFree.argtypes = [wintypes.LPVOID, ctypes.c_size_t, wintypes.DWORD]
+k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+k32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+k32.SetErrorMode.argtypes = [wintypes.UINT]
+k32.SetErrorMode.restype = wintypes.UINT
+
+
+class OVERLAPPED(ctypes.Structure):
+    _fields_ = [("Internal", ctypes.c_size_t), ("InternalHigh", ctypes.c_size_t),
+                ("Offset", wintypes.DWORD), ("OffsetHigh", wintypes.DWORD),
+                ("hEvent", wintypes.HANDLE)]
+
+
+def _err(what):
+    code = ctypes.get_last_error()
+    e = OSError(None, f"{what}: {ctypes.FormatError(code).strip()}")
+    e.winerror = code
+    return e
+
+
+def quiet_errors():
+    """Stops Windows popping up "There is no disk in the drive" boxes."""
+    k32.SetErrorMode(0x0001 | 0x8000)  # SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX
+
+
+def open_handle(path, access):
+    h = k32.CreateFileW(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE, None,
+                        OPEN_EXISTING, 0, None)
+    if h in (None, INVALID_HANDLE):
+        return None
+    return h
+
+
+def ioctl(h, code, inbuf=None, outsize=0):
+    """Returns the output bytes, or None if the call failed."""
+    out = ctypes.create_string_buffer(outsize) if outsize else None
+    got = wintypes.DWORD(0)
+    inp = ctypes.create_string_buffer(inbuf, len(inbuf)) if inbuf else None
+    ok = k32.DeviceIoControl(h, code, inp, len(inbuf) if inbuf else 0,
+                             out, outsize, ctypes.byref(got), None)
+    if not ok:
+        return None
+    return out.raw[:got.value] if out is not None else b""
+
+
+def device_number(h):
+    out = ioctl(h, IOCTL_STORAGE_GET_DEVICE_NUMBER, outsize=12)
+    if not out or len(out) < 8:
+        return None
+    dtype, num = struct.unpack_from("<II", out)
+    return dtype, num
+
+
+def device_properties(h):
+    """Vendor, product and whether the media is removable, from STORAGE_DEVICE_DESCRIPTOR."""
+    query = struct.pack("<II4x", 0, 0)  # StorageDeviceProperty, PropertyStandardQuery
+    out = ioctl(h, IOCTL_STORAGE_QUERY_PROPERTY, query, 1024)
+    if not out or len(out) < 32:
+        return None
+
+    def text(offset):
+        if not offset or offset >= len(out):
+            return ""
+        end = out.find(b"\0", offset)
+        return out[offset:end if end >= 0 else None].decode("ascii", "replace").strip()
+
+    removable = out[10] != 0
+    vendor_off, product_off, rev_off = struct.unpack_from("<III", out, 12)
+    return {"vendor": text(vendor_off), "product": text(product_off),
+            "revision": text(rev_off), "removable": removable}
+
+
+def volume_label(letter):
+    buf = ctypes.create_unicode_buffer(261)
+    if k32.GetVolumeInformationW(letter + "\\", buf, 261, None, None, None, None, 0):
+        return buf.value
+    return ""
+
+
+def volume_size(letter):
+    total = ctypes.c_ulonglong(0)
+    if k32.GetDiskFreeSpaceExW(letter + "\\", None, ctypes.byref(total), None):
+        return total.value
+    return 0
+
+
+def list_drives():
+    """Every CD or removable drive letter, with or without a disk in it."""
+    quiet_errors()
+    drives = []
+    mask = k32.GetLogicalDrives()
+    for i in range(26):
+        if not mask & (1 << i):
+            continue
+        letter = f"{chr(65 + i)}:"
+        dtype = k32.GetDriveTypeW(letter + "\\")
+        if dtype not in (DRIVE_REMOVABLE, DRIVE_CDROM):
+            continue
+        info = {"letter": letter, "cdrom": dtype == DRIVE_CDROM, "present": False,
+                "devtype": None, "devnum": None, "vendor": "", "product": "",
+                "label": "", "size": 0, "physical_ok": False}
+        h = open_handle("\\\\.\\" + letter, FILE_READ_ATTRIBUTES)
+        if h:
+            try:
+                info["present"] = ioctl(h, IOCTL_STORAGE_CHECK_VERIFY2) is not None
+                dn = device_number(h)
+                if dn:
+                    info["devtype"], info["devnum"] = dn
+                props = device_properties(h)
+                if props:
+                    info["vendor"], info["product"] = props["vendor"], props["product"]
+            finally:
+                k32.CloseHandle(h)
+        if info["present"]:
+            info["label"] = volume_label(letter)
+            info["size"] = volume_size(letter)
+            info["physical_ok"] = (not info["cdrom"] and letter not in ("A:", "B:")
+                                   and _physical_drive_matches(info))
+        drives.append(info)
+    return drives
+
+
+def _physical_drive_matches(info):
+    """True only if \\\\.\\PhysicalDriveN is safely the same removable device as the letter.
+
+    Floppy drives number themselves separately, so PhysicalDrive0 is usually the
+    computer's own disk. We never use a PhysicalDrive unless it says it is removable
+    and has the same product name and number as the drive letter.
+    """
+    if info["devtype"] != FILE_DEVICE_DISK or info["devnum"] is None:
+        return False
+    h = open_handle(f"\\\\.\\PhysicalDrive{info['devnum']}", 0)
+    if not h:
+        return False
+    try:
+        props = device_properties(h)
+        dn = device_number(h)
+        return bool(props and props["removable"] and props["product"] == info["product"]
+                    and dn and dn[1] == info["devnum"])
+    finally:
+        k32.CloseHandle(h)
+
+
+class RawWinDevice:
+    """Reads a drive (\\\\.\\E:, \\\\.\\CdRom0 or \\\\.\\PhysicalDrive2) at any sector."""
+
+    MAX_READ = 1024 * 1024
+
+    def __init__(self, path, kind):
+        quiet_errors()
+        self.path = path
+        self.h = open_handle(path, GENERIC_READ)
+        if not self.h:
+            raise _err(f"could not open {path}")
+        ioctl(self.h, FSCTL_ALLOW_EXTENDED_DASD_IO)  # read past the end of the filesystem
+        self.sector_size = self._sector_size(kind)
+        self.size = self._size()
+        if not self.size:
+            self.close()
+            raise OSError(f"could not tell how big {path} is")
+        # Page-aligned buffer: some drives refuse unaligned reads.
+        self.buf = k32.VirtualAlloc(None, self.MAX_READ, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)
+
+    def _sector_size(self, kind):
+        for code in (IOCTL_DISK_GET_DRIVE_GEOMETRY, IOCTL_CDROM_GET_DRIVE_GEOMETRY):
+            out = ioctl(self.h, code, outsize=24)
+            if out and len(out) >= 24:
+                bps = struct.unpack_from("<I", out, 20)[0]
+                if bps in (512, 1024, 2048, 4096):
+                    return bps
+        return 2048 if kind == "optical" else 512
+
+    def _size(self):
+        out = ioctl(self.h, IOCTL_DISK_GET_LENGTH_INFO, outsize=8)
+        if out and len(out) == 8:
+            return struct.unpack("<q", out)[0]
+        out = ioctl(self.h, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, outsize=256)
+        if out and len(out) >= 32:
+            return struct.unpack_from("<q", out, 24)[0]
+        out = ioctl(self.h, IOCTL_DISK_GET_DRIVE_GEOMETRY, outsize=24)
+        if out and len(out) >= 24:
+            cyl, _media, tpc, spt, bps = struct.unpack_from("<qIIII", out)
+            return cyl * tpc * spt * bps
+        return 0
+
+    def read_at(self, offset, length):
+        if length > self.MAX_READ:
+            raise ValueError("read too large")
+        ov = OVERLAPPED(Offset=offset & 0xFFFFFFFF, OffsetHigh=offset >> 32)
+        got = wintypes.DWORD(0)
+        if not k32.ReadFile(self.h, self.buf, length, ctypes.byref(got), ctypes.byref(ov)):
+            raise _err(f"read at {offset}")
+        return ctypes.string_at(self.buf, got.value)
+
+    def close(self):
+        if getattr(self, "buf", None):
+            k32.VirtualFree(self.buf, 0, MEM_RELEASE)
+            self.buf = None
+        if self.h:
+            k32.CloseHandle(self.h)
+            self.h = None
+
+
+def eject(letter):
+    h = open_handle("\\\\.\\" + letter, GENERIC_READ)
+    if h:
+        try:
+            ioctl(h, IOCTL_STORAGE_EJECT_MEDIA)
+        finally:
+            k32.CloseHandle(h)
+
+
+class GUID(ctypes.Structure):
+    _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD),
+                ("Data3", wintypes.WORD), ("Data4", ctypes.c_ubyte * 8)]
+
+
+def downloads_folder():
+    # FOLDERID_Downloads {374DE290-123F-4565-9164-39C4925E467B}
+    guid = GUID(0x374DE290, 0x123F, 0x4565,
+                (ctypes.c_ubyte * 8)(0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7B))
+    path = ctypes.c_wchar_p()
+    shell32.SHGetKnownFolderPath.argtypes = [ctypes.POINTER(GUID), wintypes.DWORD,
+                                             wintypes.HANDLE, ctypes.POINTER(ctypes.c_wchar_p)]
+    if shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(path)) != 0:
+        raise OSError("no Downloads folder")
+    try:
+        return path.value
+    finally:
+        ole32.CoTaskMemFree(path)
+
+
+def is_elevated():
+    try:
+        return bool(shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+class SHELLEXECUTEINFOW(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("fMask", wintypes.ULONG), ("hwnd", wintypes.HWND),
+                ("lpVerb", wintypes.LPCWSTR), ("lpFile", wintypes.LPCWSTR),
+                ("lpParameters", wintypes.LPCWSTR), ("lpDirectory", wintypes.LPCWSTR),
+                ("nShow", ctypes.c_int), ("hInstApp", wintypes.HINSTANCE),
+                ("lpIDList", wintypes.LPVOID), ("lpClass", wintypes.LPCWSTR),
+                ("hkeyClass", wintypes.HKEY), ("dwHotKey", wintypes.DWORD),
+                ("hIconOrMonitor", wintypes.HANDLE), ("hProcess", wintypes.HANDLE)]
+
+
+class ElevatedProcess:
+    """A process started with "Run as administrator". Raises PermissionError if declined."""
+
+    def __init__(self, argv):
+        info = SHELLEXECUTEINFOW()
+        info.cbSize = ctypes.sizeof(info)
+        info.fMask = 0x00000040 | 0x00000100  # SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC
+        info.lpVerb = "runas"
+        info.lpFile = argv[0]
+        info.lpParameters = subprocess.list2cmdline(argv[1:])
+        info.nShow = 0  # SW_HIDE
+        shell32.ShellExecuteExW.argtypes = [ctypes.POINTER(SHELLEXECUTEINFOW)]
+        shell32.ShellExecuteExW.restype = wintypes.BOOL
+        if not shell32.ShellExecuteExW(ctypes.byref(info)):
+            code = ctypes.get_last_error()
+            if code == 1223:  # ERROR_CANCELLED: they said No
+                raise PermissionError("declined")
+            raise _err("could not start the imaging process")
+        self.h = info.hProcess
+
+    def wait(self):
+        k32.WaitForSingleObject(self.h, 0xFFFFFFFF)
+        code = wintypes.DWORD(0)
+        k32.GetExitCodeProcess(self.h, ctypes.byref(code))
+        return code.value
+
+    def kill(self):
+        try:
+            k32.TerminateProcess(self.h, 1)
+        except Exception:
+            pass

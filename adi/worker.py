@@ -1,0 +1,250 @@
+"""The imaging process. The window starts it (with admin rights where needed).
+
+It talks to the window over a local socket: it sends progress and the result,
+and stops if the window says "cancel" or goes away. Everything it writes goes
+into a fresh private folder it creates itself; the window then moves the
+finished folder into Downloads as the signed-in person. So the part running
+with admin rights never writes anywhere else.
+"""
+
+import argparse
+import datetime
+import json
+import os
+import shutil
+import socket
+import tempfile
+import threading
+import time
+import traceback
+
+from adi import devices
+from adi.common import (IS_LINUX, IS_MAC, Cancelled, DiskGone, Target, UserError,
+                        default_base, os_description, safe_name, stamp)
+from adi.methods import NO_INDEX_PATTERN, chain_for
+from adi.receipt import write_receipt
+
+
+class Link:
+    """The socket back to the window."""
+
+    def __init__(self, port, token):
+        self.lock = threading.Lock()
+        self.cancel = threading.Event()
+        self.sock = socket.create_connection(("127.0.0.1", port), timeout=15)
+        self.sock.settimeout(None)
+        self.send({"type": "hello", "token": token, "pid": os.getpid()})
+        threading.Thread(target=self._listen, daemon=True).start()
+
+    def _listen(self):
+        try:
+            for line in self.sock.makefile("r", encoding="utf-8"):
+                if json.loads(line).get("type") == "cancel":
+                    self.cancel.set()
+        except (OSError, ValueError):
+            pass
+        self.cancel.set()  # the window went away
+
+    def send(self, msg):
+        data = (json.dumps(msg) + "\n").encode()
+        with self.lock:
+            try:
+                self.sock.sendall(data)
+            except OSError:
+                self.cancel.set()
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+class Job:
+    """What a method needs while it runs: the disk, the folders, and the progress line."""
+
+    def __init__(self, target, link, work, base, dev_fail=()):
+        self.target, self.link, self.work, self.base = target, link, work, base
+        self.attempt = 0
+        self.dev_fail = set(dev_fail)
+        self.logs = os.path.join(work, "_logs")
+        os.makedirs(self.logs, exist_ok=True)
+        self._last = (None, 0.0)
+
+    def cancelled(self):
+        return self.link.cancel.is_set()
+
+    def check_cancel(self):
+        if self.cancelled():
+            raise Cancelled()
+
+    def log_path(self, name):
+        return os.path.join(self.logs, f"{self.attempt + 1}-{name}.txt")
+
+    def progress(self, fraction=None, stubborn=False):
+        text = "Reading your disk" if self.attempt == 0 else "Trying another way to read your disk"
+        text += f"… {int(fraction * 100)}%" if fraction is not None else "…"
+        if stubborn:
+            text += "\nSome parts are hard to read, so this may take a while."
+        self.send_status(text, fraction)
+
+    def send_status(self, text, fraction=None):
+        now = time.monotonic()
+        if text == self._last[0] and now - self._last[1] < 1.0:
+            return
+        self._last = (text, now)
+        self.link.send({"type": "status", "text": text, "fraction": fraction})
+
+
+def orchestrate(job, methods):
+    """Tries each method in turn. Returns (best outcome or None, every outcome)."""
+    attempts, best = [], None
+    for i, method in enumerate(methods):
+        job.check_cancel()
+        job.attempt = i
+        out_dir = os.path.join(job.work, "_attempts", f"{i + 1} {method.id}")
+        os.makedirs(out_dir)
+        job.progress(None)
+        try:
+            if method.id in job.dev_fail:
+                raise RuntimeError("failure forced for testing")
+            outcome = method.run(job, out_dir)
+        except (Cancelled, DiskGone):
+            raise
+        except Exception as e:
+            from adi.methods import Outcome
+            outcome = Outcome("failed", note=f"{type(e).__name__}: {e}")
+        outcome.dir, outcome.method = out_dir, method
+        attempts.append(outcome)
+        if outcome.status == "complete":
+            return outcome, attempts
+        if outcome.status == "partial" and (best is None or outcome.bad_bytes < best.bad_bytes):
+            best = outcome
+    return best, attempts
+
+
+def finalize(job, best, attempts, started):
+    """Builds the finished folder (or a problem report) inside the work folder."""
+    status = best.status if best else "failed"
+    if best:
+        name = f"{job.base} {stamp(started)}" + (" INCOMPLETE" if status == "partial" else "")
+    else:
+        name = f"Problem report {stamp(started)}"
+    final = os.path.join(job.work, name)
+    os.makedirs(final)
+
+    if best:
+        for entry in os.listdir(best.dir):
+            shutil.move(os.path.join(best.dir, entry), final)
+        for other in attempts:
+            if other is not best and other.status == "partial":
+                os.makedirs(os.path.join(final, "Other attempts"), exist_ok=True)
+                shutil.move(other.dir, os.path.join(final, "Other attempts", other.method.title))
+    else:
+        logs = os.path.join(final, "Logs")
+        shutil.copytree(job.logs, logs, dirs_exist_ok=True)
+        for a in attempts:  # small text files the tools left behind (gw logs, maps)
+            for entry in os.listdir(a.dir):
+                p = os.path.join(a.dir, entry)
+                if os.path.isfile(p) and os.path.getsize(p) < 2_000_000 and \
+                        entry.endswith((".txt", ".log", ".toc", ".cue")):
+                    shutil.copy2(p, os.path.join(logs, f"{a.method.id} {entry}"))
+
+    job.send_status("Finishing up…", None)
+    info = {
+        "target": job.target, "status": status, "problem": best is None,
+        "method": best.method.title if best else "", "description": best.description if best else "",
+        "bad_bytes": best.bad_bytes if best else 0, "started": started,
+        "finished": datetime.datetime.now(), "os": os_description(),
+        "attempts": [(a.method.title, a.status, a.note) for a in attempts],
+    }
+    write_receipt(final, info,
+                  on_progress=lambda f: job.send_status(f"Finishing up… {int(f * 100)}%", f))
+    return status, final, name
+
+
+def make_work_dir(work_parent):
+    if IS_MAC:
+        parent = "/private/tmp"
+    elif IS_LINUX:
+        parent = "/var/tmp"  # on disk, unlike /tmp on many systems
+    else:
+        parent = work_parent or tempfile.gettempdir()
+    return tempfile.mkdtemp(prefix="ADI-", dir=parent)
+
+
+def needed_space(target):
+    if not target.size:
+        return 0
+    factor = 2.3 if target.kind == "optical" else 1.1  # redumper keeps raw + split copies
+    return int(target.size * factor) + 50_000_000
+
+
+def hand_over(path, uid, gid):
+    """Gives the finished files to the signed-in person (the worker may be root)."""
+    if uid < 0 or not hasattr(os, "lchown") or os.geteuid() != 0:
+        return
+    os.lchown(path, uid, gid)
+    for dirpath, dirs, files in os.walk(path):
+        for n in dirs + files:
+            os.lchown(os.path.join(dirpath, n), uid, gid)
+
+
+def run_job(target, link, args):
+    started = datetime.datetime.now()
+    target = devices.revalidate(target, args.allow_virtual)
+    work = make_work_dir(args.work_parent)
+    try:
+        need = needed_space(target)
+        if need and shutil.disk_usage(work).free < need:
+            raise UserError("space", str(need))
+        base = safe_name(target.label, default_base(target))
+        job = Job(target, link, work, base, args.dev_fail.split(",") if args.dev_fail else ())
+        job.send_status("Getting the disk ready…")
+        devices.prepare(target)
+        methods = chain_for(target)
+        if not methods:
+            raise UserError("no_method", target.kind)
+        best, attempts = orchestrate(job, methods)
+        status, final, name = finalize(job, best, attempts, started)
+        for leftover in ("_attempts", "_tools", "_logs"):
+            shutil.rmtree(os.path.join(work, leftover), ignore_errors=True)
+        if best:
+            devices.eject(target)
+        hand_over(work, args.uid, args.gid)
+        result = {"type": "done", "status": status, "path": final, "name": name}
+        if not best and target.kind == "flux" and all(
+                NO_INDEX_PATTERN.search(a.note or "") for a in attempts):
+            result["hint"] = "greaseweazle"
+        return result
+    except BaseException:
+        shutil.rmtree(work, ignore_errors=True)
+        raise
+
+
+def worker_main(argv):
+    p = argparse.ArgumentParser(prog="ADI --worker")
+    p.add_argument("--port", type=int, required=True)
+    p.add_argument("--token", required=True)
+    p.add_argument("--target", required=True)
+    p.add_argument("--uid", type=int, default=-1)
+    p.add_argument("--gid", type=int, default=-1)
+    p.add_argument("--work-parent", default="")
+    p.add_argument("--allow-virtual", action="store_true")
+    p.add_argument("--dev-fail", default="")
+    args = p.parse_args(argv)
+
+    link = Link(args.port, args.token)
+    try:
+        link.send(run_job(Target.decode(args.target), link, args))
+    except Cancelled:
+        link.send({"type": "cancelled"})
+    except DiskGone:
+        link.send({"type": "error", "code": "gone"})
+    except UserError as e:
+        link.send({"type": "error", "code": e.code, "detail": e.detail})
+    except Exception:
+        link.send({"type": "error", "code": "crash", "detail": traceback.format_exc()})
+    finally:
+        link.close()
+    return 0

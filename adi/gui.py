@@ -1,0 +1,519 @@
+"""The window: one big Make Image button and a line of plain-English text under it."""
+
+import json
+import os
+import queue
+import secrets
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
+import tkinter as tk
+from tkinter import font as tkfont
+from tkinter import messagebox, ttk
+
+from adi import devices, elevate
+from adi.common import (APP_NAME, IS_LINUX, IS_MAC, IS_WIN, VERSION, downloads_dir,
+                        human_size, resource_root, run_quiet)
+
+# For testing without real drives: ADI_DEV_ALLOW_VIRTUAL=1 offers attached disk images,
+# and ADI_DEV_FAIL=rescue,hdiutil makes those methods fail so the fallbacks run.
+ALLOW_VIRTUAL = os.environ.get("ADI_DEV_ALLOW_VIRTUAL") == "1"
+DEV_FAIL = os.environ.get("ADI_DEV_FAIL", "")
+
+TEXT = {
+    "ready": "Put your disk in the drive, then click Make Image.",
+    "looking": "Looking for your disk…",
+    "nothing": "I can't find a disk. Have you plugged in your drive and put a disk in it?",
+    "empty_cd": "Your CD drive is plugged in, but there's no disc in it. Put one in, "
+                "wait a few seconds, then click Make Image.",
+    "empty_floppy": "Your floppy drive is plugged in, but there's no disk in it. "
+                    "Put one in, then click Make Image.",
+    "choose": "I found more than one disk. Pick the one to image, then click Make Image.",
+    "password_mac": "Your Mac will ask for your password so I can read the disk.",
+    "password_win": "Windows will ask if this app can make changes. Click Yes so I can read "
+                    "the disk. (It only reads it. Nothing on the disk is changed.)",
+    "password_linux": "Your computer will ask for your password so I can read the disk.",
+    "auth": "I need your computer's permission to read the disk. "
+            "Click Make Image to try again.",
+    "gone": "The disk was taken out before I finished. Put it back in and click "
+            "Make Image to start again.",
+    "space": "There isn't enough free space on this computer for this disk. It needs "
+             "about {need}. Free up some space and try again.",
+    "crash": "Something went wrong on my end. Please click Make Image to try again.",
+    "stopped": "Stopped. Click Make Image to start again.",
+    "tip": "Tip: write-protect floppies first. On a 3½-inch disk, slide the little tab "
+           "so you can see through the hole.",
+}
+
+PALETTES = {
+    "light": {"bg": "#F5F3EF", "text": "#1F2328", "muted": "#6B6F76", "accent": "#2F6FDB",
+              "hover": "#2559B5", "off": "#B8BCC4", "on_accent": "#FFFFFF", "link": "#2559B5"},
+    "dark": {"bg": "#1E1F22", "text": "#ECECEC", "muted": "#9A9DA3", "accent": "#4C8DF6",
+             "hover": "#3B78DD", "off": "#4A4D52", "on_accent": "#FFFFFF", "link": "#7FB0FF"},
+}
+
+
+def dark_mode():
+    try:
+        if IS_MAC:
+            return run_quiet(["defaults", "read", "-g", "AppleInterfaceStyle"], 5)[1].strip() == "Dark"
+        if IS_WIN:
+            import winreg
+            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                 r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+            return winreg.QueryValueEx(key, "AppsUseLightTheme")[0] == 0
+        if IS_LINUX:
+            return "dark" in run_quiet(["gsettings", "get", "org.gnome.desktop.interface",
+                                        "color-scheme"], 5)[1]
+    except Exception:
+        pass
+    return False
+
+
+class BigButton(tk.Canvas):
+    """A large rounded button that looks the same on every system."""
+
+    def __init__(self, master, text, command, colors, font, scale):
+        w, h, r = int(300 * scale), int(92 * scale), int(22 * scale)
+        super().__init__(master, width=w, height=h, highlightthickness=0, bd=0,
+                         bg=colors["bg"], cursor="hand2")
+        self.colors, self.command = colors, command
+        self.enabled, self.hover = True, False
+        pts = [r, 2, w - r, 2, w - 2, 2, w - 2, r, w - 2, h - r, w - 2, h - 2, w - r, h - 2,
+               r, h - 2, 2, h - 2, 2, h - r, 2, r, 2, 2]
+        self.shape = self.create_polygon(pts, smooth=True, fill=colors["accent"], outline="")
+        self.label = self.create_text(w // 2, h // 2, text=text, fill=colors["on_accent"], font=font)
+        self.bind("<Enter>", lambda e: self._hover(True))
+        self.bind("<Leave>", lambda e: self._hover(False))
+        self.bind("<ButtonRelease-1>", lambda e: self.enabled and self.command())
+
+    def _hover(self, on):
+        self.hover = on
+        self._paint()
+
+    def set(self, text=None, enabled=None):
+        if text is not None:
+            self.itemconfigure(self.label, text=text)
+        if enabled is not None:
+            self.enabled = enabled
+            self.configure(cursor="hand2" if enabled else "arrow")
+        self._paint()
+
+    def _paint(self):
+        c = self.colors
+        fill = c["off"] if not self.enabled else (c["hover"] if self.hover else c["accent"])
+        self.itemconfigure(self.shape, fill=fill)
+
+
+class Channel:
+    """The window's end of the socket the worker reports on."""
+
+    def __init__(self, q):
+        self.q = q
+        self.srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.srv.bind(("127.0.0.1", 0))
+        self.srv.listen(4)
+        self.srv.settimeout(0.5)
+        self.port = self.srv.getsockname()[1]
+        self.conn = None
+        self.gen = 0
+
+    def expect(self, token):
+        self.gen += 1
+        self.conn = None
+        threading.Thread(target=self._accept, args=(token, self.gen), daemon=True).start()
+        return self.gen
+
+    def _accept(self, token, gen):
+        while self.gen == gen:
+            try:
+                conn, _ = self.srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            try:
+                conn.settimeout(15)
+                reader = conn.makefile("r", encoding="utf-8")
+                hello = json.loads(reader.readline() or "{}")
+                if not secrets.compare_digest(str(hello.get("token", "")), token):
+                    conn.close()
+                    continue
+                conn.settimeout(None)
+            except (OSError, ValueError):
+                conn.close()
+                continue
+            self.conn = conn
+            self.q.put({"type": "connected", "gen": gen})
+            try:
+                for line in reader:
+                    msg = json.loads(line)
+                    msg["gen"] = gen
+                    self.q.put(msg)
+            except (OSError, ValueError):
+                pass
+            self.q.put({"type": "eof", "gen": gen})
+            return
+
+    def send(self, msg):
+        if self.conn:
+            try:
+                self.conn.sendall((json.dumps(msg) + "\n").encode())
+            except OSError:
+                pass
+
+    def close(self):
+        self.gen += 1
+        for s in (self.conn, self.srv):
+            try:
+                if s:
+                    s.close()
+            except OSError:
+                pass
+
+
+class App:
+    def __init__(self):
+        if IS_WIN:
+            try:
+                import ctypes
+                ctypes.windll.shcore.SetProcessDpiAwareness(1)
+            except Exception:
+                pass
+        self.root = root = tk.Tk(className="ADI")
+        root.title(APP_NAME)
+        root.resizable(False, False)
+        self.c = c = PALETTES["dark" if dark_mode() else "light"]
+        root.configure(bg=c["bg"])
+        scale = 1.0 if IS_MAC else max(1.0, float(root.tk.call("tk", "scaling")) / 1.3333)
+        self._set_icon()
+
+        family = tkfont.nametofont("TkDefaultFont").actual("family")
+        big = tkfont.Font(family=family, size=24 if IS_MAC else 18, weight="bold")
+        self.f_text = tkfont.Font(family=family, size=14 if IS_MAC else 11)
+        small = tkfont.Font(family=family, size=11 if IS_MAC else 9)
+        self.f_link = tkfont.Font(family=family, size=14 if IS_MAC else 11, underline=True)
+        wrap = int(370 * scale)
+
+        frame = tk.Frame(root, bg=c["bg"], padx=int(26 * scale), pady=int(24 * scale))
+        frame.pack(fill="both", expand=True)
+        self.button = BigButton(frame, "Make Image", self.on_click, c, big, scale)
+        self.button.pack()
+        self.message = tk.Label(frame, text=TEXT["ready"], wraplength=wrap, justify="center",
+                                bg=c["bg"], fg=c["text"], font=self.f_text, height=4)
+        self.message.pack(pady=(int(14 * scale), 4), fill="x")
+        holder = tk.Frame(frame, bg=c["bg"], height=int(14 * scale), width=int(300 * scale))
+        holder.pack_propagate(False)
+        holder.pack()
+        self.bar = ttk.Progressbar(holder, mode="determinate", maximum=100)
+        self.after_bar = tk.Frame(frame, bg=c["bg"])
+        self.after_bar.pack(fill="x")
+        self.link = tk.Label(self.after_bar, text="Show me", bg=c["bg"], fg=c["link"],
+                             font=self.f_link, cursor="hand2")
+        self.link.bind("<ButtonRelease-1>", lambda e: self.reveal())
+        self.choices = tk.Frame(self.after_bar, bg=c["bg"])
+        self.choice = tk.IntVar(value=-1)
+        tk.Label(frame, text=TEXT["tip"], wraplength=wrap, justify="center", bg=c["bg"],
+                 fg=c["muted"], font=small).pack(side="bottom", pady=(int(12 * scale), 0))
+
+        root.bind("<Return>", lambda e: self.on_click())
+        root.protocol("WM_DELETE_WINDOW", self.on_close)
+        if IS_MAC:
+            root.createcommand("tk::mac::Quit", self.on_close)
+            root.createcommand("tkAboutDialog", self.about)
+
+        self.q = queue.Queue()
+        self.channel = Channel(self.q)
+        self.busy = False
+        self.job_gen = None
+        self.job_done = True
+        self.launch = None
+        self.pending = []
+        self.result_path = None
+        root.after(100, self.poll)
+        if os.environ.get("ADI_DEV_AUTOCLICK") == "1":  # testing: press the button once
+            root.after(1500, lambda: self.button.event_generate("<ButtonRelease-1>", x=20, y=20))
+        root.update_idletasks()
+        w, h = root.winfo_reqwidth(), root.winfo_reqheight()
+        x = (root.winfo_screenwidth() - w) // 2
+        y = (root.winfo_screenheight() - h) // 3
+        root.geometry(f"+{x}+{y}")
+
+    def _set_icon(self):
+        try:
+            img = tk.PhotoImage(file=os.path.join(resource_root(), "assets", "icon-256.png"))
+            self.root.iconphoto(True, img)
+            self._icon = img
+        except tk.TclError:
+            pass
+
+    # ------------------------------------------------------------ small helpers
+
+    def say(self, text):
+        self.message.configure(text=text)
+
+    def set_busy(self, busy, text=None):
+        self.busy = busy
+        self.button.set("Working…" if busy else "Make Image", enabled=not busy)
+        if text:
+            self.say(text)
+        if not busy:
+            self.progress(False)
+
+    def progress(self, fraction):
+        """None: moving stripes; a number: that far along; False: hidden."""
+        if fraction is False:
+            self.bar.stop()
+            self.bar.pack_forget()
+            return
+        if not self.bar.winfo_ismapped():
+            self.bar.pack(fill="x", expand=True)
+        if fraction is None:
+            if str(self.bar.cget("mode")) != "indeterminate":
+                self.bar.configure(mode="indeterminate")
+                self.bar.start(12)
+        else:
+            if str(self.bar.cget("mode")) != "determinate":
+                self.bar.stop()
+                self.bar.configure(mode="determinate")
+            self.bar["value"] = max(0.0, min(100.0, fraction * 100))
+
+    def idle(self, text):
+        self.set_busy(False, text)
+
+    def show_link(self, path):
+        self.result_path = path
+        self.link.pack(pady=(6, 0))
+
+    def hide_link(self):
+        self.result_path = None
+        self.link.pack_forget()
+
+    def reveal(self):
+        p = self.result_path
+        if not p:
+            return
+        if IS_MAC:
+            subprocess.Popen(["open", "-R", p])
+        elif IS_WIN:
+            subprocess.Popen(["explorer", "/select,", os.path.normpath(p)])
+        else:
+            subprocess.Popen(["xdg-open", os.path.dirname(p)])
+
+    def show_choices(self, targets):
+        self.pending = targets
+        self.choice.set(-1)
+        for child in self.choices.winfo_children():
+            child.destroy()
+        for i, t in enumerate(targets):
+            tk.Radiobutton(self.choices, text=t.describe(), variable=self.choice, value=i,
+                           bg=self.c["bg"], fg=self.c["text"], activebackground=self.c["bg"],
+                           activeforeground=self.c["text"], selectcolor=self.c["bg"],
+                           highlightthickness=0, font=self.f_text, anchor="w"
+                           ).pack(fill="x", anchor="w")
+        self.choices.pack(pady=(6, 0))
+        self.say(TEXT["choose"])
+
+    def clear_choices(self):
+        self.pending = []
+        self.choices.pack_forget()
+
+    def about(self):
+        messagebox.showinfo(APP_NAME, f"{APP_NAME} {VERSION}\n\nMakes full images of floppies, "
+                            "CDs and other disks, deleted parts and all.\n\n"
+                            "Free and open source: github.com/ASHLEYSLOP/ADI")
+
+    # ------------------------------------------------------------ the flow
+
+    def on_click(self):
+        if self.busy:
+            return
+        if self.pending:
+            i = self.choice.get()
+            if i < 0:
+                self.say(TEXT["choose"])
+                return
+            target = self.pending[i]
+            self.clear_choices()
+            self.start(target)
+            return
+        self.hide_link()
+        self.set_busy(True, TEXT["looking"])
+        self.progress(None)
+
+        def look():
+            try:
+                found = devices.scan(ALLOW_VIRTUAL)
+            except Exception:
+                found = devices.Scan()
+            self.q.put({"type": "scan", "scan": found})
+        threading.Thread(target=look, daemon=True).start()
+
+    def on_scan(self, found):
+        if not found.targets:
+            if "CD drive" in found.empty_drives:
+                self.idle(TEXT["empty_cd"])
+            elif "floppy drive" in found.empty_drives:
+                self.idle(TEXT["empty_floppy"])
+            else:
+                self.idle(TEXT["nothing"])
+        elif len(found.targets) == 1:
+            self.start(found.targets[0])
+        else:
+            self.idle(TEXT["choose"])
+            self.show_choices(found.targets)
+
+    def start(self, target):
+        self.set_busy(True, "Getting ready…")
+        self.progress(None)
+        token = secrets.token_hex(16)
+        gen = self.channel.expect(token)
+        args = ["--port", str(self.channel.port), "--token", token, "--target", target.encode(),
+                "--work-parent", tempfile.gettempdir()]
+        if hasattr(os, "getuid"):
+            args += ["--uid", str(os.getuid()), "--gid", str(os.getgid())]
+        if ALLOW_VIRTUAL:
+            args.append("--allow-virtual")
+        if DEV_FAIL:
+            args += ["--dev-fail", DEV_FAIL]
+        # A Greaseweazle is a USB serial device: no admin needed, except on Linux.
+        need_admin = (target.kind != "flux" or IS_LINUX) and not target.extra.get("virtual")
+        try:
+            launch = elevate.launch_worker(args, need_admin)
+        except elevate.AuthCancelled:
+            self.idle(TEXT["auth"])
+            return
+        except Exception:
+            self.idle(TEXT["crash"])
+            return
+        self.launch, self.job_gen, self.job_done = launch, gen, False
+        if need_admin:
+            self.say(TEXT["password_mac" if IS_MAC else "password_win" if IS_WIN
+                          else "password_linux"])
+
+        def watch():
+            code = launch.wait()
+            self.q.put({"type": "exited", "gen": gen, "code": code,
+                        "auth": launch.auth_cancelled(code)})
+        threading.Thread(target=watch, daemon=True).start()
+
+    def poll(self):
+        try:
+            while True:
+                self.handle(self.q.get_nowait())
+        except queue.Empty:
+            pass
+        self.root.after(100, self.poll)
+
+    def handle(self, msg):
+        kind = msg["type"]
+        if kind == "scan":
+            self.on_scan(msg["scan"])
+            return
+        if msg.get("gen") != self.job_gen or self.job_done:
+            return
+        if kind == "connected":
+            self.say("Getting the disk ready…")
+        elif kind == "status":
+            self.say(msg["text"])
+            self.progress(msg.get("fraction"))
+        elif kind == "done":
+            self.job_done = True
+            self.finish(msg)
+        elif kind == "error":
+            self.job_done = True
+            code = msg.get("code")
+            if code == "space":
+                self.idle(TEXT["space"].format(need=human_size(int(msg.get("detail") or 0))))
+            else:
+                self.idle(TEXT.get(code, TEXT["crash"]))
+        elif kind == "cancelled":
+            self.job_done = True
+            self.idle(TEXT["stopped"])
+        elif kind == "exited" and msg.get("auth"):
+            self.job_done = True
+            self.idle(TEXT["auth"])
+        elif kind in ("eof", "exited"):
+            # Anything still in flight arrives first; then, if there was no result, say so.
+            self.root.after(1500, lambda g=msg["gen"]: self._lost(g))
+
+    def _lost(self, gen):
+        if gen == self.job_gen and not self.job_done:
+            self.job_done = True
+            self.idle(TEXT["crash"])
+
+    def finish(self, msg):
+        status, src, name = msg["status"], msg["path"], msg["name"]
+        try:
+            dest, in_home = place(src, name)
+        except OSError as e:
+            self.idle(f"I made the image but couldn't put it in your Downloads folder "
+                      f"({e.strerror or e}). It's in {src}.")
+            return
+        work = os.path.dirname(src)
+        if os.path.basename(work).startswith("ADI-"):
+            shutil.rmtree(work, ignore_errors=True)
+        where = ("your Downloads folder" if not in_home
+                 else "the “Disk Images” folder in your home folder")
+        folder = os.path.basename(dest)
+        if status == "complete":
+            text = (f"Done! Your image is in {where}, in “{folder}”.\n"
+                    "You can take the disk out and put in the next one.")
+        elif status == "partial":
+            text = (f"Done, but part of this disk couldn't be read, so it may be damaged. "
+                    f"I saved everything I could in {where}, in “{folder}”.")
+        elif msg.get("hint") == "greaseweazle":
+            text = ("Your Greaseweazle is connected, but I couldn't read a disk through it. "
+                    "Check there's a disk in the floppy drive, and that the drive has power "
+                    "and is plugged into the Greaseweazle.")
+        else:
+            text = ("Sorry, I couldn't read this disk. You could try cleaning it gently, or "
+                    f"trying another drive. I put a problem report in {where} in case "
+                    "someone wants to look at it.")
+        self.idle(text)
+        self.show_link(dest)
+
+    def on_close(self):
+        if self.busy and not self.job_done and self.launch:
+            if not messagebox.askyesno(APP_NAME, "The disk isn't finished yet. Stop and close?",
+                                       icon="warning"):
+                return
+            self.channel.send({"type": "cancel"})
+            self.say("Stopping…")
+            self.root.after(3000, self._quit)
+            return
+        self._quit()
+
+    def _quit(self):
+        if self.launch and not self.job_done:
+            self.launch.kill()
+        self.channel.close()
+        self.root.destroy()
+
+    def run(self):
+        self.root.mainloop()
+
+
+def place(src, name):
+    """Moves the finished folder into Downloads, or ~/Disk Images if that isn't allowed."""
+    homes = [downloads_dir(), os.path.join(os.path.expanduser("~"), "Disk Images")]
+    last_error = None
+    for i, parent in enumerate(homes):
+        try:
+            os.makedirs(parent, exist_ok=True)
+            dest = os.path.join(parent, name)
+            n = 2
+            while os.path.exists(dest):
+                dest = os.path.join(parent, f"{name} ({n})")
+                n += 1
+            shutil.move(src, dest)
+            return dest, i > 0
+        except PermissionError as e:
+            last_error = e
+    raise last_error
+
+
+def run():
+    App().run()
