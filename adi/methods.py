@@ -14,7 +14,7 @@ import threading
 import time
 
 from adi import rawdev
-from adi.common import (IS_LINUX, IS_MAC, IS_WIN, NO_WINDOW, Cancelled, find_redumper,
+from adi.common import (IS_LINUX, IS_MAC, NO_WINDOW, Cancelled, find_redumper,
                         redumper_root, redumper_version, self_command)
 from adi.rescue import rescue_copy, write_bad_sector_map
 
