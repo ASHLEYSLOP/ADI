@@ -2,7 +2,9 @@
 
     python packaging/make_icons.py
 
-Writes icon.png (1024), icon-256.png, icon.ico, and on macOS icon.icns (via iconutil).
+Writes icon.png (1024), icon-256.png, icon.ico, and on macOS icon.icns (via iconutil), plus
+social-preview.png (1280x640), the picture GitHub shows when the repo's link is shared. Upload it
+under the repo's Settings › General › Social preview.
 """
 
 import os
@@ -10,8 +12,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ASSETS = os.path.join(HERE, "..", "assets")
@@ -68,9 +71,46 @@ def draw():
     return img.resize((1024, 1024), Image.LANCZOS)
 
 
+def font(style, size):
+    """Avenir Next on a Mac, else Pillow's built-in font."""
+    path = "/System/Library/Fonts/Avenir Next.ttc"
+    for i in range(12):
+        try:
+            f = ImageFont.truetype(path, size * S, index=i)
+        except OSError:
+            break
+        if f.getname()[1] == style:
+            return f
+    return ImageFont.load_default(size * S)
+
+
+def social_preview(icon):
+    w, h = 1280, 640
+    img = gradient((w * S, h * S), (250, 251, 254), (226, 235, 250))
+    img.alpha_composite(icon.resize((440 * S, 440 * S), Image.LANCZOS), (60 * S, 100 * S))
+    d = ImageDraw.Draw(img)
+
+    x, width = 530, 680
+    title = font("Bold", 96), ["Ashley’s", "Disk Imager"], (22, 34, 64), 104
+    words = "One button makes a full image of a floppy, CD, DVD, Zip disk or memory card."
+    blurb = font("Medium", 34), textwrap.wrap(words, 34), (70, 82, 105), 46
+    footer = font("Demi Bold", 30), ["Free for Mac, Windows and Linux"], (46, 101, 205), 40
+    blocks = [(title, 18), (blurb, 26), (footer, 0)]
+    height = sum(len(lines) * step + gap for (_, lines, _, step), gap in blocks)
+    y = (h - height) / 2
+    for (f, lines, colour, step), gap in blocks:
+        for line in lines:
+            assert d.textlength(line, font=f) <= width * S, line
+            d.text((x * S, y * S), line, font=f, fill=colour + (255,))
+            y += step
+        y += gap
+    return img.resize((w, h), Image.LANCZOS).convert("RGB")
+
+
 def main():
     os.makedirs(ASSETS, exist_ok=True)
     icon = draw()
+    social_preview(icon).save(os.path.join(ASSETS, "social-preview.png"), optimize=True)
     icon.save(os.path.join(ASSETS, "icon.png"))
     icon.resize((256, 256), Image.LANCZOS).save(os.path.join(ASSETS, "icon-256.png"))
     icon.save(os.path.join(ASSETS, "icon.ico"),
