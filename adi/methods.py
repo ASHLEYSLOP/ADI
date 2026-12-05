@@ -14,7 +14,7 @@ import threading
 import time
 
 from adi import rawdev
-from adi.common import (IS_LINUX, IS_MAC, NO_WINDOW, Cancelled, find_redumper,
+from adi.common import (IS_LINUX, IS_MAC, NO_WINDOW, Cancelled, find_redumper, resource_root,
                         redumper_root, redumper_version, self_command)
 from adi.rescue import rescue_copy, write_bad_sector_map
 
@@ -156,6 +156,32 @@ def percent_parser(job, regex, scale=100.0):
 
 # ---------------------------------------------------------------- redumper (CD/DVD)
 
+def prepare_redumper(work):
+    """The redumper to run: the bundled one, or on macOS a copy inside `work`.
+
+    macOS blocks redumper's drive access when it runs from a privacy-protected
+    folder (Downloads, Desktop, Documents), where this app may well be, so on a
+    Mac we run a copy. In the built app, PyInstaller moves redumper's libraries
+    (libc++ and friends) to the app's top folder and points redumper there, so the
+    copy keeps that layout: <work>/_tools/vendor/redumper/... with the libraries
+    in <work>/_tools. Run from source, redumper finds them in its own lib/ folder.
+    """
+    exe = find_redumper()
+    if not IS_MAC or exe is None:
+        return exe
+    root, tools = resource_root(), os.path.join(work, "_tools")
+    dest = os.path.join(tools, os.path.relpath(redumper_root(), root))
+    shutil.copytree(redumper_root(), dest, dirs_exist_ok=True)
+    lib = os.path.join(redumper_root(), "lib")
+    for name in (os.listdir(lib) if os.path.isdir(lib) else []):
+        moved = os.path.join(root, name)
+        if os.path.isfile(moved):
+            shutil.copy2(moved, os.path.join(tools, name))
+    copied = os.path.join(dest, os.path.relpath(exe, redumper_root()))
+    os.chmod(copied, os.stat(copied).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return copied
+
+
 class Redumper(Method):
     """redumper: the dumper redump.org uses. BIN/CUE with every track and session."""
 
@@ -171,7 +197,6 @@ class Redumper(Method):
         image = [f"--image-path={out}", f"--image-name={base}"]
         drive = self._drive(job.target)
         drive_opt = [f"--drive={drive}"] if drive else []
-        self.errors = 0
         parse = self._parser(job)
 
         log = job.log_path("redumper-disc")
@@ -198,16 +223,7 @@ class Redumper(Method):
         return Outcome("failed", note=note or f"redumper exited with code {rc}")
 
     def _prepare(self, work):
-        exe = find_redumper()
-        if not IS_MAC:
-            return exe
-        # macOS blocks redumper's drive access when it runs from a privacy-protected
-        # folder (Downloads, Desktop, Documents), where this app may well be. Run a copy.
-        dest = os.path.join(work, "_tools", "redumper")
-        shutil.copytree(redumper_root(), dest, symlinks=True, dirs_exist_ok=True)
-        copied = find_redumper(dest)
-        os.chmod(copied, os.stat(copied).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-        return copied
+        return prepare_redumper(work)
 
     @staticmethod
     def _drive(target):
@@ -283,8 +299,15 @@ class RescueCopy(Method):
     def run(self, job, out):
         path = rawdev.device_path(job.target, self.variant)
         optical = job.target.kind == "optical"
-        image = os.path.join(out, job.base + (".iso" if optical else ".img"))
         dev = rawdev.open_device(path, job.target.kind)
+        # A drive that hands out whole 2352-byte CD sectors gives a BIN, not an ISO.
+        if not optical:
+            ext, kind = ".img", "raw sector image"
+        elif dev.sector_size == 2352:
+            ext, kind = ".bin", "raw CD sectors (BIN)"
+        else:
+            ext, kind = ".iso", "ISO (data only)"
+        image = os.path.join(out, job.base + ext)
         try:
             result = rescue_copy(dev, image,
                                  on_progress=lambda f, s: job.progress(f, stubborn=s),
@@ -292,7 +315,6 @@ class RescueCopy(Method):
                                  retries=2 if optical else 3)
         finally:
             dev.close()
-        kind = "ISO (data only, 2048-byte sectors)" if optical else "raw sector image"
         desc = (f"{kind}: {result.sectors:,} sectors of {result.sector_size} bytes "
                 f"read from {path} by ADI's own copier")
         if result.nothing_read:

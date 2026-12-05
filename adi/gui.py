@@ -9,6 +9,7 @@ import socket
 import subprocess
 import tempfile
 import threading
+import time
 import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import messagebox, ttk
@@ -108,7 +109,11 @@ class BigButton(tk.Canvas):
 
 
 class Channel:
-    """The window's end of the socket the worker reports on."""
+    """The window's end of the socket the worker reports on.
+
+    One listener runs for the window's whole life. Each job gets a new token, and
+    a worker is let in only if it says the current job's token.
+    """
 
     def __init__(self, q):
         self.q = q
@@ -119,43 +124,52 @@ class Channel:
         self.port = self.srv.getsockname()[1]
         self.conn = None
         self.gen = 0
+        self.expected = None  # (token, gen) of the job now starting or running
+        self.closed = False
+        threading.Thread(target=self._serve, daemon=True).start()
 
     def expect(self, token):
         self.gen += 1
         self.conn = None
-        threading.Thread(target=self._accept, args=(token, self.gen), daemon=True).start()
+        self.expected = (token, self.gen)
         return self.gen
 
-    def _accept(self, token, gen):
-        while self.gen == gen:
+    def _serve(self):
+        while not self.closed:
             try:
                 conn, _ = self.srv.accept()
-            except socket.timeout:
+            except socket.timeout:  # wakes us now and then to notice close()
                 continue
             except OSError:
-                return
-            try:
-                conn.settimeout(15)
-                reader = conn.makefile("r", encoding="utf-8")
-                hello = json.loads(reader.readline() or "{}")
-                if not secrets.compare_digest(str(hello.get("token", "")), token):
-                    conn.close()
-                    continue
-                conn.settimeout(None)
-            except (OSError, ValueError):
-                conn.close()
+                time.sleep(0.2)
                 continue
-            self.conn = conn
-            self.q.put({"type": "connected", "gen": gen})
-            try:
-                for line in reader:
-                    msg = json.loads(line)
-                    msg["gen"] = gen
-                    self.q.put(msg)
-            except (OSError, ValueError):
-                pass
-            self.q.put({"type": "eof", "gen": gen})
+            threading.Thread(target=self._talk, args=(conn,), daemon=True).start()
+
+    def _talk(self, conn):
+        try:
+            conn.settimeout(15)
+            reader = conn.makefile("r", encoding="utf-8")
+            hello = json.loads(reader.readline() or "{}")
+            expected = self.expected
+            if not expected or not secrets.compare_digest(str(hello.get("token", "")),
+                                                          expected[0]):
+                conn.close()
+                return
+            conn.settimeout(None)
+        except (OSError, ValueError, AttributeError):
+            conn.close()
             return
+        gen = expected[1]
+        self.conn = conn
+        self.q.put({"type": "connected", "gen": gen})
+        try:
+            for line in reader:
+                msg = json.loads(line)
+                msg["gen"] = gen
+                self.q.put(msg)
+        except (OSError, ValueError, TypeError):
+            pass
+        self.q.put({"type": "eof", "gen": gen})
 
     def send(self, msg):
         if self.conn:
@@ -165,7 +179,9 @@ class Channel:
                 pass
 
     def close(self):
+        self.closed = True
         self.gen += 1
+        self.expected = None
         for s in (self.conn, self.srv):
             try:
                 if s:
@@ -380,6 +396,12 @@ class App:
             args += ["--dev-fail", DEV_FAIL]
         # A Greaseweazle is a USB serial device: no admin needed, except on Linux.
         need_admin = (target.kind != "flux" or IS_LINUX) and not target.extra.get("virtual")
+        if elevate.will_ask(need_admin):
+            # Say what's coming before it comes: on Windows the "Yes/No" prompt holds
+            # everything up until it's answered, so this has to be on screen first.
+            self.say(TEXT["password_mac" if IS_MAC else "password_win" if IS_WIN
+                          else "password_linux"])
+            self.root.update_idletasks()
         try:
             launch = elevate.launch_worker(args, need_admin)
         except elevate.AuthCancelled:
@@ -389,9 +411,6 @@ class App:
             self.idle(TEXT["crash"])
             return
         self.launch, self.job_gen, self.job_done = launch, gen, False
-        if need_admin:
-            self.say(TEXT["password_mac" if IS_MAC else "password_win" if IS_WIN
-                          else "password_linux"])
 
         def watch():
             code = launch.wait()
