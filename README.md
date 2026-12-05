@@ -3,7 +3,7 @@
 A tiny app with one button, **Make Image**, that makes a complete copy (an "image") of a floppy disk,
 CD, DVD, Zip disk or memory card and saves it in your Downloads folder. It copies every sector, so
 deleted files and unused space come along too: that's what preservationists need. Vibe-coded by
-Ashley Rojas with Claude. Version 0.1, for Mac, Windows and Linux.
+Ashley Rojas with Claude. Version 0.1.1, for Mac, Windows and Linux.
 
 ## Download
 From the [Releases page](https://github.com/ASHLEYSLOP/ADI/releases), pick the one for your computer:
