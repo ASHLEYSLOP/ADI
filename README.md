@@ -1,3 +1,5 @@
+<img src="assets/icon-256.png" alt="ADI's icon: a CD behind a floppy disk" width="128" align="right">
+
 # ADI (Ashley's Disk Imager)
 
 A tiny app with one button, **Make Image**, that makes a complete copy (an "image") of a floppy disk,
@@ -92,8 +94,8 @@ python -m PyInstaller --noconfirm packaging/adi.spec   # builds it into dist/
 ```
 
 GitHub Actions builds and self-tests all four downloads on every push; pushing a tag like `v0.2`
-publishes them as a release. The version number lives in `adi/__init__.py`. The icon is drawn by
-`packaging/make_icons.py`.
+publishes them as a release. The version number lives in `adi/__init__.py`. The icon, and the
+picture GitHub shows when the repo's link is shared, are drawn by `packaging/make_icons.py`.
 
 **Testing without drives:** `ADI_DEV_ALLOW_VIRTUAL=1` offers attached disk images (on a Mac,
 `hdiutil attach -nomount floppy.img`) as if they were floppies; `ADI_DEV_FAIL=rescue,hdiutil` makes
