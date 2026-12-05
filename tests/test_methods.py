@@ -64,7 +64,9 @@ def test_rescue_copy_names_data_cd_sectors_iso(tmp_path, monkeypatch):
     assert os.listdir(out) == ["GAME.iso"] and "ISO" in outcome.description
 
 
-def test_no_disc_check_trusts_lsblk_when_it_cant_ask(tmp_path):
+def test_no_disc_check_trusts_lsblk_when_it_cant_ask(tmp_path, monkeypatch):
+    if os.name != "nt":  # exercise the drive check itself; Windows only gets the early "no"
+        monkeypatch.setattr(devices, "IS_LINUX", True)
     assert devices._no_disc(str(tmp_path / "no such drive")) is False
     plain = tmp_path / "plain file"
     plain.write_bytes(b"x")

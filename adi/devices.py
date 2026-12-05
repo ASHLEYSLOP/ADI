@@ -171,6 +171,8 @@ def _no_disc(path):
     lsblk can't tell: Linux gives an empty CD drive a made-up size (often 1 GB).
     If we can't ask the drive (no permission), we trust lsblk.
     """
+    if not IS_LINUX:  # the ioctl and O_NONBLOCK are Linux/Unix only
+        return False
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     except OSError:
