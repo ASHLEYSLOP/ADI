@@ -76,8 +76,9 @@ partly works and a later one does better, it keeps both.
 \* if installed. *ADI's copier* works like GNU ddrescue: a fast pass, then a slow pass over the bad
 parts one sector at a time, then a few retries.
 
-ADI only ever offers removable disks: CDs, DVDs, floppies, Zip disks, memory cards and USB sticks. It
-never touches the computer's own disk or external hard drives.
+ADI only ever offers removable disks: CDs, DVDs, floppies, Zip disks and memory cards (and, on
+Windows and Linux, most USB sticks; a Mac counts those as external drives). It never touches the
+computer's own disk or external hard drives.
 
 ## For developers
 You need Python 3.12 with Tk (python.org's installer has it).

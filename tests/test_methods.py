@@ -1,0 +1,71 @@
+import os
+
+from adi import devices, methods, rawdev
+from adi.common import Target
+from adi.methods import RescueCopy, prepare_redumper
+from adi.worker import Job
+from tests.test_rescue import FakeDevice, make
+from tests.test_worker import FakeLink
+
+
+def test_mac_redumper_copy_keeps_the_app_bundle_layout(tmp_path, monkeypatch):
+    # How PyInstaller lays out a built Mac app: redumper under vendor/, and its
+    # libc++ moved to the top folder, where redumper is told to look for it.
+    root = tmp_path / "Frameworks"
+    (root / "vendor" / "redumper" / "bin").mkdir(parents=True)
+    (root / "vendor" / "redumper" / "lib").mkdir()
+    (root / "vendor" / "redumper" / "bin" / "redumper").write_bytes(b"exe")
+    for name in ("libc++.1.dylib", "libc++.1.0.dylib"):
+        (root / "vendor" / "redumper" / "lib" / name).write_bytes(b"lib")
+    (root / "libc++.1.dylib").write_bytes(b"moved lib")
+    exe = str(root / "vendor" / "redumper" / "bin" / "redumper")
+    monkeypatch.setattr(methods, "IS_MAC", True)
+    monkeypatch.setattr(methods, "resource_root", lambda: str(root))
+    monkeypatch.setattr(methods, "redumper_root", lambda: str(root / "vendor" / "redumper"))
+    monkeypatch.setattr(methods, "find_redumper", lambda: exe)
+
+    work = tmp_path / "work"
+    copied = prepare_redumper(str(work))
+
+    tools = work / "_tools"
+    assert copied == str(tools / "vendor" / "redumper" / "bin" / "redumper")
+    assert os.access(copied, os.X_OK)
+    # The same distance from redumper to its libraries as inside the app.
+    assert (tools / "libc++.1.dylib").read_bytes() == b"moved lib"
+    assert not (tools / "libc++.1.0.dylib").exists()  # wasn't moved, so isn't needed there
+
+
+def rescue_job(tmp_path, kind):
+    target = Target(kind=kind, id="disk9", name="CD or DVD", extra={"path": "unused"})
+    work = tmp_path / "work"
+    work.mkdir()
+    return Job(target, FakeLink(), str(work), "GAME")
+
+
+def test_rescue_copy_names_raw_cd_sectors_bin(tmp_path, monkeypatch):
+    dev = FakeDevice(make(2352 * 100), sector_size=2352)
+    dev.close = lambda: None
+    monkeypatch.setattr(rawdev, "open_device", lambda path, kind: dev)
+    out = tmp_path / "out"
+    out.mkdir()
+    outcome = RescueCopy().run(rescue_job(tmp_path, "optical"), str(out))
+    assert outcome.status == "complete"
+    assert os.listdir(out) == ["GAME.bin"]
+    assert "2352 bytes" in outcome.description and "BIN" in outcome.description
+
+
+def test_rescue_copy_names_data_cd_sectors_iso(tmp_path, monkeypatch):
+    dev = FakeDevice(make(2048 * 100), sector_size=2048)
+    dev.close = lambda: None
+    monkeypatch.setattr(rawdev, "open_device", lambda path, kind: dev)
+    out = tmp_path / "out"
+    out.mkdir()
+    outcome = RescueCopy().run(rescue_job(tmp_path, "optical"), str(out))
+    assert os.listdir(out) == ["GAME.iso"] and "ISO" in outcome.description
+
+
+def test_no_disc_check_trusts_lsblk_when_it_cant_ask(tmp_path):
+    assert devices._no_disc(str(tmp_path / "no such drive")) is False
+    plain = tmp_path / "plain file"
+    plain.write_bytes(b"x")
+    assert devices._no_disc(str(plain)) is False

@@ -1,6 +1,6 @@
 """`--self-test [OUTFILE]`: checks a build has everything it needs. Used by CI.
 
-It doesn't need a drive: it checks the bundled tools are there, the drive scan
+It doesn't need a drive: it checks the bundled redumper runs, the drive scan
 runs, Greaseweazle's tool starts, and the built-in copier copies a test image.
 """
 
@@ -10,8 +10,8 @@ import subprocess
 import sys
 import tempfile
 
-from adi.common import (APP_NAME, IS_WIN, NO_WINDOW, VERSION, find_redumper, os_description,
-                        redumper_version, self_command)
+from adi.common import (APP_NAME, IS_MAC, IS_WIN, NO_WINDOW, VERSION, find_redumper,
+                        os_description, redumper_version, self_command)
 
 
 def self_test(args):
@@ -32,12 +32,25 @@ def self_test(args):
         return f"Tk {tkinter.Tcl().eval('info patchlevel')}"
 
     def redumper_check():
+        from adi.methods import prepare_redumper
         exe = find_redumper()
         if not exe:
             raise FileNotFoundError("redumper is not bundled")
         if not IS_WIN and not os.access(exe, os.X_OK):
             raise PermissionError(f"{exe} is not executable")
-        return f"{redumper_version()} at {exe}"
+        # Run it exactly as imaging would (on a Mac, the copy in a work folder).
+        work = tempfile.mkdtemp()
+        exe = prepare_redumper(work)
+        env = dict(os.environ)
+        if IS_MAC:  # it must find its own libraries, not lean on the ones in macOS
+            env["DYLD_FALLBACK_LIBRARY_PATH"] = work
+        p = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=60,
+                           stdin=subprocess.DEVNULL, creationflags=NO_WINDOW, env=env,
+                           errors="replace")
+        said = (p.stdout + p.stderr).strip()
+        if p.returncode != 0:
+            raise RuntimeError(f"{exe} --version exited with {p.returncode}: {said[-300:]!r}")
+        return f"{redumper_version()} runs from {exe}: {said.splitlines()[0] if said else ''}"
 
     def scan_check():
         from adi import devices

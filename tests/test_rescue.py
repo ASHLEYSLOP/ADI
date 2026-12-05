@@ -3,6 +3,7 @@ import random
 
 import pytest
 
+from adi import rescue
 from adi.common import Cancelled, DiskGone
 from adi.rescue import bad_ranges, rescue_copy
 
@@ -73,9 +74,36 @@ def test_cd_sector_size_and_odd_length(tmp_path):
     assert out.read_bytes()[:2048 * 1000] == data[:2048 * 1000]
 
 
-def test_disk_removed_raises(tmp_path):
+@pytest.fixture
+def quick_waits(monkeypatch):
+    monkeypatch.setattr(rescue, "GONE_AFTER_SECONDS", 0.3)
+    monkeypatch.setattr(rescue, "RETRY_PAUSE_SECONDS", 0.01)
+
+
+def test_disk_removed_raises(tmp_path, quick_waits):
     with pytest.raises(DiskGone):
         rescue_copy(FakeDevice(make(), gone_after=3), str(tmp_path / "x.img"))
+
+
+class SpinningUp(FakeDevice):
+    """Says "not ready" for its first few reads, like a CD drive spinning back up."""
+
+    def __init__(self, data, not_ready_reads):
+        super().__init__(data)
+        self.not_ready_reads = not_ready_reads
+
+    def read_at(self, offset, length):
+        if self.not_ready_reads > 0:
+            self.not_ready_reads -= 1
+            raise OSError(errno.ENXIO, "Device not configured")
+        return super().read_at(offset, length)
+
+
+def test_drive_that_is_briefly_not_ready_is_waited_for(tmp_path, quick_waits):
+    data = make()
+    out = tmp_path / "out.img"
+    result = rescue_copy(SpinningUp(data, not_ready_reads=5), str(out))
+    assert result.bad == [] and out.read_bytes() == data
 
 
 def test_cancel_stops(tmp_path):

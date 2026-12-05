@@ -52,6 +52,18 @@ def _applescript_string(text):
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def will_ask(need_admin):
+    """True if launch_worker(..., need_admin) will show a password or Yes/No prompt."""
+    if not need_admin:
+        return False
+    if IS_MAC:
+        return os.geteuid() != 0
+    if IS_WIN:
+        from adi import winapi
+        return not winapi.is_elevated()
+    return IS_LINUX and os.geteuid() != 0 and shutil.which("pkexec") is not None
+
+
 def launch_worker(args, need_admin):
     argv = self_command("--worker", *args)
     if need_admin and IS_MAC and os.geteuid() != 0:

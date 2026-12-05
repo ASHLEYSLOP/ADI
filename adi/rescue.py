@@ -23,6 +23,13 @@ def _is_gone(err):
     return err.errno in _GONE_ERRNOS or getattr(err, "winerror", None) in _GONE_WINERRORS
 
 
+# A drive can say "not ready" or "no disk" for a while when it is only spinning up,
+# for example just after another tool let go of it. Wait this long before deciding
+# the disk was taken out.
+GONE_AFTER_SECONDS = 20
+RETRY_PAUSE_SECONDS = 2
+
+
 @dataclass
 class RescueResult:
     sector_size: int
@@ -60,18 +67,22 @@ def write_bad_sector_map(path, result, device_path):
                     f"{(b - a + 1) * result.sector_size} bytes)\n")
 
 
-def _read(dev, offset, length, tries_when_gone=2):
+def _read(dev, offset, length):
     """One read. Returns bytes, or None for a bad read. Raises DiskGone."""
-    for attempt in range(tries_when_gone):
+    give_up = None
+    while True:
         try:
             data = dev.read_at(offset, length)
             return data if len(data) == length else None
         except OSError as e:
             if not _is_gone(e):
                 return None
-            if attempt + 1 < tries_when_gone:
-                time.sleep(2)  # some drives say "not ready" for a moment
-    raise DiskGone()
+            now = time.monotonic()
+            if give_up is None:
+                give_up = now + GONE_AFTER_SECONDS
+            if now >= give_up:
+                raise DiskGone()
+            time.sleep(RETRY_PAUSE_SECONDS)
 
 
 def rescue_copy(dev, out_path, on_progress=None, check_cancel=None,
