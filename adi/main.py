@@ -6,6 +6,7 @@
 --self-test OUT  checks the build works, for CI
 """
 
+import signal
 import sys
 
 
@@ -33,6 +34,9 @@ def run_greaseweazle(args):
     by the first argument, which the worker reads for progress.
     """
     log_path, gw_args = args[0], args[1:]
+    # The worker stops gw with Ctrl-C (SIGINT) so it can save what it has read and turn
+    # the drive off. Python ignores SIGINT if it was started ignoring it; make sure not.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     log = open(log_path, "w", buffering=1, encoding="utf-8", errors="replace")
     sys.stdout = sys.stderr = log
     sys.argv = ["gw"] + gw_args

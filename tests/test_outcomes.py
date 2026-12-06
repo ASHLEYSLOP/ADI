@@ -44,7 +44,7 @@ class Tools:
     def __init__(self, *steps):
         self.steps, self.calls = list(steps), []
 
-    def __call__(self, job, cmd, log_path, parse=None, cwd=None, child_writes_log=False):
+    def __call__(self, job, cmd, log_path, parse=None, **options):
         self.calls.append(list(cmd))
         return self.steps.pop(0)(cmd, log_path)
 

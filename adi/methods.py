@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import threading
@@ -20,6 +21,7 @@ from adi import rawdev
 from adi.common import (
     IS_LINUX,
     IS_MAC,
+    IS_WIN,
     NO_WINDOW,
     Cancelled,
     find_redumper,
@@ -76,16 +78,27 @@ def chain_for(target):
 # ---------------------------------------------------------------- running tools
 
 
-def run_tool(job, cmd, log_path, parse=None, cwd=None, child_writes_log=False):
-    """Runs a command-line tool, keeping its output in `log_path`.
+# How long a tool may go without printing anything before it counts as stuck. A drive
+# retrying a bad sector can be silent for a long time, so this is generous; each
+# method can set its own.
+QUIET_LIMIT = 10 * 60
+
+
+def run_tool(
+    job, cmd, log_path, parse=None, cwd=None, child_writes_log=False, quiet_limit=QUIET_LIMIT
+):
+    """Runs a command-line tool, keeping its output in `log_path`, and returns its exit code.
 
     `parse(text)` is called with each line (or progress update) as it arrives.
-    Stops the tool and raises Cancelled if the person closes the window.
+    Stops the tool and raises Cancelled if the person closes the window. Stops it,
+    and says so at the end of the log, if it prints nothing for `quiet_limit` seconds.
     """
     lines_done = threading.Event()
     unreadable: list[str] = []  # lines `parse` choked on
+    heard = [time.monotonic()]  # when the tool last printed anything
 
     def feed(buffer):
+        heard[0] = time.monotonic()
         parts = re.split(r"[\r\n]", buffer)
         for part in parts[:-1]:
             if part.strip() and parse:
@@ -153,17 +166,46 @@ def run_tool(job, cmd, log_path, parse=None, cwd=None, child_writes_log=False):
 
         threading.Thread(target=pump, daemon=True).start()
 
+    stuck = False
     while proc.poll() is None:
         if job.cancelled():
-            proc.terminate()
-            try:
-                proc.wait(5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+            stop(proc)
             raise Cancelled()
+        if time.monotonic() - heard[0] > quiet_limit:
+            stuck = True
+            stop(proc)
+            break
         time.sleep(0.25)
     lines_done.wait(10)
+    if stuck:
+        quiet = f"{quiet_limit // 60} minutes" if quiet_limit >= 120 else f"{quiet_limit} seconds"
+        log.warning("%s printed nothing for %s, so it was stopped", cmd[0], quiet)
+        with open(log_path, "a", encoding="utf-8") as f:  # where the receipt's note comes from
+            f.write(
+                f"\nADI error: stopped responding (nothing printed for {quiet}), so I stopped it\n"
+            )
     return proc.returncode
+
+
+def stop(proc):
+    """Stops a tool: first as Ctrl-C would, then firmly.
+
+    Ctrl-C lets a tool tidy up: Greaseweazle turns the drive motor off and saves the
+    tracks it has read. Windows has no Ctrl-C to send to a windowless process, so
+    there it's terminated straight away.
+    """
+    if not IS_WIN:
+        proc.send_signal(signal.SIGINT)
+        try:
+            proc.wait(5)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+    proc.terminate()
+    try:
+        proc.wait(5)
+    except subprocess.TimeoutExpired:
+        proc.kill()  # a process stuck inside the drive may not even die; don't wait for it
 
 
 def last_lines(path, count=3, pattern=None):
@@ -228,6 +270,7 @@ class Redumper(Method):
 
     id = "redumper"
     title = "redumper"
+    quiet_limit = 20 * 60  # the drive's own retries on a scratched CD can take minutes
 
     def available(self, target):
         return target.kind == "optical" and find_redumper() is not None
@@ -241,7 +284,14 @@ class Redumper(Method):
         parse = self._parser(job)
 
         log = job.log_path("redumper-disc")
-        rc = run_tool(job, [exe, "disc", "--retries=20", *drive_opt, *image], log, parse, cwd=out)
+        rc = run_tool(
+            job,
+            [exe, "disc", "--retries=20", *drive_opt, *image],
+            log,
+            parse,
+            cwd=out,
+            quiet_limit=self.quiet_limit,
+        )
         if rc == 0 and self._has_image(out, base):
             return Outcome("complete", description=self._describe(out, base))
         note = last_lines(log, 2, r"error|warning")
@@ -255,6 +305,7 @@ class Redumper(Method):
                 job.log_path("redumper-refine"),
                 parse,
                 cwd=out,
+                quiet_limit=self.quiet_limit,
             )
             rc = run_tool(job, [exe, "split", *image], job.log_path("redumper-split"), cwd=out)
             if rc == 0 and self._has_image(out, base):
@@ -576,6 +627,10 @@ class DdCopy(Method):
 class GreaseweazleRead(Method):
     """A raw magnetic flux read through a Greaseweazle: every bit, any format."""
 
+    # gw prints a line per track, about one a second. Much longer than this and the
+    # Greaseweazle has stopped answering: gw waits on its serial port with no timeout.
+    quiet_limit = 2 * 60
+
     def __init__(self, drive):
         self.drive = drive
         self.id = f"greaseweazle-{drive}"
@@ -605,7 +660,7 @@ class GreaseweazleRead(Method):
             if m:
                 job.progress(min((int(m.group(1)) * 2 + int(m.group(2)) + 1) / 164, 1.0))
 
-        rc = run_tool(job, cmd, log, parse, child_writes_log=True)
+        rc = run_tool(job, cmd, log, parse, child_writes_log=True, quiet_limit=self.quiet_limit)
         note = last_lines(log, 2, r"error|fatal|fail")
         desc = (
             "raw flux, SuperCard Pro (.scp) format, 3 revolutions per track, "
