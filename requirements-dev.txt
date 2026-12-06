@@ -1,0 +1,6 @@
+# Tools for working on ADI (not bundled into the app). Exact versions, so every
+# machine and CI reports the same lint and type errors.
+-r requirements.txt
+mypy==2.4.1
+pytest==9.2.0
+ruff==0.17.6

@@ -1,0 +1,35 @@
+# Settings for the developer tools only. ADI is built with PyInstaller (packaging/adi.spec),
+# not installed as a package, and its runtime dependencies are in requirements.txt.
+
+[tool.ruff]
+# Ruff's default rules change between versions, so the version is pinned here and in
+# requirements-dev.txt, and the rules are listed explicitly below.
+required-version = "==0.17.6"
+target-version = "py312"
+line-length = 100
+extend-exclude = ["vendor"]
+
+[tool.ruff.lint]
+select = [
+    "E4", "E7", "E9", "F",        # pyflakes and the pycodestyle errors that matter
+    "I",                          # import order
+    "UP",                         # modern syntax for Python 3.12
+    "B",                          # likely bugs (bugbear)
+    "BLE001", "S110", "S112",     # exceptions caught too broadly or swallowed
+    "S602", "S604", "S605", "S607",  # shells, and tools started by a partial path
+    "PLW1510",                    # subprocess.run without check=
+    "T20",                        # print()
+    "ERA001",                     # commented-out code
+    "RUF100",                     # noqa comments that no longer suppress anything
+]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["ADI.py", "adi", "tests", "packaging/fetch_tools.py", "packaging/make_icons.py"]
+# Most of ADI has no type annotations yet; this still checks the bodies of those functions.
+check_untyped_defs = true
+
+[[tool.mypy.overrides]]
+# Neither ships type information.
+module = ["greaseweazle.*", "serial.*"]
+ignore_missing_imports = true
