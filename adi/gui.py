@@ -485,9 +485,9 @@ class App:
 
     def on_scan(self, found):
         if not found.targets:
-            if "CD drive" in found.empty_drives:
+            if devices.EMPTY_CD in found.empty_drives:
                 self.idle(TEXT["empty_cd"])
-            elif "floppy drive" in found.empty_drives:
+            elif devices.EMPTY_FLOPPY in found.empty_drives:
                 self.idle(TEXT["empty_floppy"])
             else:
                 self.idle(TEXT["nothing"])

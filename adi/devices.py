@@ -10,13 +10,25 @@ import plistlib
 import subprocess
 from dataclasses import dataclass, field
 
-from adi.common import IS_LINUX, IS_MAC, IS_WIN, Target, UserError, friendly_kind, run_quiet
+from adi.common import (
+    FLOPPY,
+    IS_LINUX,
+    IS_MAC,
+    IS_WIN,
+    Target,
+    UserError,
+    friendly_kind,
+    run_quiet,
+)
+
+# Drives found with nothing in them, so the window can say which disk to put in.
+EMPTY_CD, EMPTY_FLOPPY, EMPTY_OTHER = "CD drive", "floppy drive", "drive"
 
 
 @dataclass
 class Scan:
     targets: list = field(default_factory=list)
-    empty_drives: list = field(default_factory=list)  # "CD drive", "floppy drive"
+    empty_drives: list = field(default_factory=list)  # EMPTY_CD, EMPTY_FLOPPY, EMPTY_OTHER
 
 
 def scan(allow_virtual=False):
@@ -127,7 +139,7 @@ def _scan_mac(result, allow_virtual):
     if not found_optical:
         code, out = run_quiet(["drutil", "status"], timeout=10)
         if code == 0 and "No Media" in out:
-            result.empty_drives.append("CD drive")
+            result.empty_drives.append(EMPTY_CD)
 
 
 def _prepare_mac(target):
@@ -148,16 +160,16 @@ def _scan_windows(result):
         floppy_letter = d["letter"] in ("A:", "B:")
         if not d["present"]:
             if d["cdrom"]:
-                result.empty_drives.append("CD drive")
+                result.empty_drives.append(EMPTY_CD)
             elif floppy_letter:
-                result.empty_drives.append("floppy drive")
+                result.empty_drives.append(EMPTY_FLOPPY)
             continue
         kind = "optical" if d["cdrom"] else "removable"
         model = " ".join(x for x in (d["vendor"], d["product"]) if x)
         size = d["size"]
         name = friendly_kind(kind, size, model)
         if floppy_letter and kind == "removable":
-            name = "Floppy disk"
+            name = FLOPPY.shown
         # One entry per physical card or Zip disk, even if it has several letters.
         if (
             kind == "removable"
@@ -236,7 +248,7 @@ def _scan_linux(result):
             continue
         size = int(d.get("size") or 0)
         if size == 0 or (kind == "optical" and _no_disc("/dev/" + d["name"])):
-            result.empty_drives.append("CD drive" if kind == "optical" else "drive")
+            result.empty_drives.append(EMPTY_CD if kind == "optical" else EMPTY_OTHER)
             continue
         model = (d.get("model") or "").strip()
         label = d.get("label") or next(

@@ -30,3 +30,15 @@ def test_adi_and_its_bundled_tools_keep_the_bundles_library_path(built_linux_app
     assert tool_env(sys.executable) is None
     assert tool_env(os.path.join(built_linux_app, "vendor", "redumper", "redumper")) is None
     assert tool_env("lsblk") is not None
+
+
+def test_an_unlabelled_disks_file_name_follows_its_type():
+    def base(kind, size=0, model=""):
+        name = common.friendly_kind(kind, size, model)
+        return common.default_base(common.Target(kind=kind, id="x", name=name, size=size))
+
+    assert base("optical") == "CD"
+    assert base("flux") == "Floppy"
+    assert base("removable", size=1474560) == "Floppy"
+    assert base("removable", model="IOMEGA ZIP 100") == "Disk"
+    assert base("removable", size=32_000_000_000) == "Disk"

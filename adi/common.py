@@ -11,6 +11,7 @@ import sys
 import tempfile
 from dataclasses import asdict, dataclass, field
 from enum import StrEnum
+from typing import NamedTuple
 
 from adi import __version__
 
@@ -91,28 +92,46 @@ class Target:
         return " ".join(bits)
 
 
-def friendly_kind(kind, size=0, model=""):
+class DiskType(NamedTuple):
+    shown: str  # what the window and the receipt call it (Target.name)
+    file: str  # the image's file name when the disk has no label
+
+
+# Every kind of disk ADI names. Rewording `shown` doesn't change file names.
+CD_OR_DVD = DiskType("CD or DVD", "CD")
+FLUX_FLOPPY = DiskType("Floppy disk (Greaseweazle)", "Floppy")
+FLOPPY = DiskType("Floppy disk", "Floppy")
+ZIP = DiskType("Zip disk", "Disk")
+JAZ = DiskType("Jaz disk", "Disk")
+SUPERDISK = DiskType("SuperDisk", "Disk")
+CARD = DiskType("Memory card or USB stick", "Disk")
+DISK_TYPES = (CD_OR_DVD, FLUX_FLOPPY, FLOPPY, ZIP, JAZ, SUPERDISK, CARD)
+
+
+def disk_type(kind, size=0, model=""):
     m = (model or "").lower()
     if kind == "optical":
-        return "CD or DVD"
+        return CD_OR_DVD
     if kind == "flux":
-        return "Floppy disk (Greaseweazle)"
+        return FLUX_FLOPPY
     if 0 < size <= 3_000_000 or "floppy" in m or "ufd" in m or " fd" in f" {m}":
-        return "Floppy disk"
+        return FLOPPY
     if "zip" in m:
-        return "Zip disk"
+        return ZIP
     if "jaz" in m:
-        return "Jaz disk"
+        return JAZ
     if "ls-120" in m or "superdisk" in m:
-        return "SuperDisk"
-    return "Memory card or USB stick"
+        return SUPERDISK
+    return CARD
+
+
+def friendly_kind(kind, size=0, model=""):
+    return disk_type(kind, size, model).shown
 
 
 def default_base(target):
     """File name to use when the disk has no label."""
-    return {"CD or DVD": "CD", "Floppy disk": "Floppy", "Floppy disk (Greaseweazle)": "Floppy"}.get(
-        target.name, "Disk"
-    )
+    return next((t.file for t in DISK_TYPES if t.shown == target.name), "Disk")
 
 
 def human_size(n):
