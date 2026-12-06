@@ -12,6 +12,10 @@ import subprocess
 
 from adi.common import APP_NAME, IS_LINUX, IS_MAC, IS_WIN, NO_WINDOW, self_command
 
+# How each password prompt reports that it was closed or refused.
+APPLESCRIPT_CANCELLED = "-128"  # osascript's "User canceled" error number
+PKEXEC_DISMISSED, PKEXEC_NOT_AUTHORIZED = 126, 127
+
 
 class AuthCancelled(Exception):
     """The person closed the password prompt."""
@@ -33,9 +37,9 @@ class Launch:
 
     def auth_cancelled(self, code):
         if self.kind == "osascript":
-            return code != 0 and "-128" in self.stderr
+            return code != 0 and APPLESCRIPT_CANCELLED in self.stderr
         if self.kind == "pkexec":
-            return code in (126, 127)
+            return code in (PKEXEC_DISMISSED, PKEXEC_NOT_AUTHORIZED)
         return False
 
     def kill(self):

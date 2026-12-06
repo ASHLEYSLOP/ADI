@@ -143,6 +143,11 @@ def orchestrate(job, methods):
     return best, attempts
 
 
+# A problem report copies the small text files tools leave (gw logs, ddrescue maps);
+# anything bigger than this is more noise than help.
+REPORT_FILE_LIMIT = 2_000_000
+
+
 def finalize(job, best, attempts, started):
     """Builds the finished folder (or a problem report) inside the work folder."""
     status = best.status if best else Status.FAILED
@@ -168,7 +173,7 @@ def finalize(job, best, attempts, started):
                 p = os.path.join(a.dir, entry)
                 if (
                     os.path.isfile(p)
-                    and os.path.getsize(p) < 2_000_000
+                    and os.path.getsize(p) < REPORT_FILE_LIMIT
                     and entry.endswith((".txt", ".log", ".toc", ".cue"))
                 ):
                     shutil.copy2(p, os.path.join(logs, f"{a.method.id} {entry}"))
@@ -220,11 +225,19 @@ def failure_cause(target, attempts):
     return None
 
 
+# Free space to ask for before reading, as a multiple of the disk's size: for a CD or
+# DVD, redumper keeps its raw dump and the split BIN files side by side; anything else
+# makes one image. Plus a little for logs, receipts and other attempts' leftovers.
+SPACE_FACTOR = {"optical": 2.3}
+SPACE_FACTOR_OTHERWISE = 1.1
+SPACE_SPARE = 50_000_000
+
+
 def needed_space(target):
     if not target.size:
         return 0
-    factor = 2.3 if target.kind == "optical" else 1.1  # redumper keeps raw + split copies
-    return int(target.size * factor) + 50_000_000
+    factor = SPACE_FACTOR.get(target.kind, SPACE_FACTOR_OTHERWISE)
+    return int(target.size * factor) + SPACE_SPARE
 
 
 def hand_over(path, uid, gid):

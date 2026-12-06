@@ -10,6 +10,8 @@ import subprocess
 import sys
 from ctypes import wintypes
 
+from adi.common import data_sector
+
 # Only ever imported on Windows; this also tells the type checker to skip it elsewhere.
 assert sys.platform == "win32"
 
@@ -284,7 +286,7 @@ class RawWinDevice:
                 bps = struct.unpack_from("<I", out, 20)[0]
                 if bps in (512, 1024, 2048, 4096):
                     return bps
-        return 2048 if kind == "optical" else 512
+        return data_sector(kind)
 
     def _size(self):
         out = ioctl(self.h, IOCTL_DISK_GET_LENGTH_INFO, outsize=8)

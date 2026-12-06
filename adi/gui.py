@@ -281,7 +281,8 @@ class App:
         root.resizable(False, False)
         self.c = c = PALETTES["dark" if dark_mode() else "light"]
         root.configure(bg=c["bg"])
-        scale = 1.0 if IS_MAC else max(1.0, float(root.tk.call("tk", "scaling")) / 1.3333)
+        # Tk's scaling is screen pixels per point; 96/72 is an ordinary 96 DPI screen.
+        scale = 1.0 if IS_MAC else max(1.0, float(root.tk.call("tk", "scaling")) / (96 / 72))
         self._set_icon()
 
         family = tkfont.nametofont("TkDefaultFont").actual("family")

@@ -23,8 +23,10 @@ from adi.common import (
     IS_MAC,
     IS_WIN,
     NO_WINDOW,
+    RAW_CD_SECTOR,
     Cancelled,
     Status,
+    data_sector,
     find_redumper,
     redumper_root,
     redumper_version,
@@ -332,7 +334,8 @@ class Redumper(Method):
                 samples = self._error_samples(refine_log)
                 if samples is None:
                     samples = self._error_samples(log)
-                bad = (samples or 0) * 4 or 2352  # 4 bytes a sample; else assume one sector
+                # A CD audio sample is 4 bytes (16-bit stereo); with no count, say one sector.
+                bad = (samples or 0) * 4 or RAW_CD_SECTOR
                 return Outcome(
                     Status.PARTIAL,
                     bad_bytes=bad,
@@ -433,10 +436,10 @@ class RescueCopy(Method):
         path = rawdev.device_path(job.target, self.variant)
         optical = job.target.kind == "optical"
         dev = rawdev.open_device(path, job.target.kind)
-        # A drive that hands out whole 2352-byte CD sectors gives a BIN, not an ISO.
+        # A drive that hands out whole raw CD sectors gives a BIN, not an ISO.
         if not optical:
             ext, kind = ".img", "raw sector image"
-        elif dev.sector_size == 2352:
+        elif dev.sector_size == RAW_CD_SECTOR:
             ext, kind = ".bin", "raw CD sectors (BIN)"
         else:
             ext, kind = ".iso", "ISO (data only)"
@@ -566,7 +569,15 @@ class Ddrescue(Method):
         mapfile = os.path.join(out, job.base + " ddrescue map.txt")
         rc = run_tool(
             job,
-            ["ddrescue", "-r3", "-b", "2048" if optical else "512", job.target.id, image, mapfile],
+            [
+                "ddrescue",
+                "-r3",
+                "-b",
+                str(data_sector(job.target.kind)),
+                job.target.id,
+                image,
+                mapfile,
+            ],
             job.log_path("ddrescue"),
             percent_parser(job, r"pct rescued:\s*([\d.]+)%"),
         )
@@ -614,7 +625,7 @@ class DdCopy(Method):
                 "dd",
                 f"if={job.target.id}",
                 f"of={image}",
-                f"bs={2048 if optical else 512}",
+                f"bs={data_sector(job.target.kind)}",
                 "conv=noerror,sync",
                 "status=progress",
             ],
@@ -633,7 +644,7 @@ class DdCopy(Method):
             return Outcome(Status.COMPLETE, description="raw sector image made with dd")
         return Outcome(
             Status.PARTIAL,
-            bad_bytes=max(errors, 1) * (2048 if optical else 512),
+            bad_bytes=max(errors, 1) * data_sector(job.target.kind),
             description="raw sector image made with dd (conv=noerror,sync)",
             note=f"{errors} read errors, filled with zeros",
         )

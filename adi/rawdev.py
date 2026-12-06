@@ -4,7 +4,7 @@ import os
 import stat
 import struct
 
-from adi.common import IS_LINUX, IS_MAC, IS_WIN
+from adi.common import IS_LINUX, IS_MAC, IS_WIN, data_sector
 
 
 def device_path(target, variant="primary"):
@@ -51,7 +51,7 @@ class PosixDevice:
     def _geometry(self, kind):
         st = os.fstat(self.fd)
         if stat.S_ISREG(st.st_mode):
-            return (2048 if kind == "optical" else 512), st.st_size
+            return data_sector(kind), st.st_size
         import fcntl  # Mac and Linux only: Windows drives are read by winapi.RawWinDevice
 
         if IS_MAC:

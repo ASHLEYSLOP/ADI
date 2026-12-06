@@ -21,6 +21,16 @@ IS_MAC = sys.platform == "darwin"
 IS_WIN = sys.platform == "win32"
 IS_LINUX = sys.platform.startswith("linux")
 
+# Bytes in a sector, when a drive doesn't say: the data part of a CD or DVD sector,
+# and the sector of a floppy, card or stick.
+DATA_SECTOR = {"optical": 2048, "removable": 512}
+RAW_CD_SECTOR = 2352  # a whole CD sector: the 2048 of data plus its header and error codes
+
+
+def data_sector(kind):
+    return DATA_SECTOR.get(kind, 512)
+
+
 # Keeps console tools from flashing a black window on Windows.
 NO_WINDOW = 0x08000000 if IS_WIN else 0
 
