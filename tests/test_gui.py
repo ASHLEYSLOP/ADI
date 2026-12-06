@@ -246,3 +246,9 @@ def test_a_copy_to_another_drive_is_flushed_before_the_original_goes(homes, monk
     monkeypatch.setattr(os, "fsync", fsync)
     said, _ = finish({"path": path, "name": os.path.basename(path)})
     assert said[-1].startswith("Done!") and len(synced) == 1 and not os.path.exists(path)
+
+
+def test_a_disk_nothing_can_read_gets_its_own_message():
+    window = Window()
+    window.handle({"type": "error", "code": "no_method", "detail": "removable", "gen": 1})
+    assert window.said == ["I don't have a way to read this kind of disk on this computer."]
