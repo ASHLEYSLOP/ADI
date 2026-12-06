@@ -2,5 +2,7 @@
 # machine and CI reports the same lint and type errors.
 -r requirements.txt
 mypy==2.4.1
+# packaging/make_icons.py draws the icons with it, and the type check reads it.
+pillow==13.0.0
 pytest==9.2.0
 ruff==0.17.6
