@@ -218,11 +218,21 @@ def redumper_version():
 
 
 def work_parent(requested=""):
-    """The folder the worker makes its private ADI-xxxx work folder in."""
+    """The folder the worker makes its private ADI-xxxx work folder in.
+
+    Why these folders were chosen isn't recorded. What's known: the worker runs as an
+    administrator, and both it and the window (running as the signed-in person) can
+    reach these, which isn't true of the administrator's own temporary folder. Neither
+    keeps things for long, so ADI moves results out and deletes its own folders:
+    macOS deletes anything in /private/tmp left untouched for 3 days
+    (/usr/libexec/tmp_cleaner), and systemd usually clears /var/tmp after 30 days,
+    though unlike /tmp on many systems it's on disk and survives a restart. On Windows
+    the worker uses the window's own temporary folder, passed in as `requested`.
+    """
     if IS_MAC:
         return "/private/tmp"
     if IS_LINUX:
-        return "/var/tmp"  # on disk, unlike /tmp on many systems
+        return "/var/tmp"
     return requested or tempfile.gettempdir()
 
 
