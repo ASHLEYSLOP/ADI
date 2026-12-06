@@ -1,6 +1,7 @@
 """run_tool with real (tiny Python) processes: stuck tools and stopping."""
 
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -62,23 +63,82 @@ time.sleep(30)
     assert tidied.exists()
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Windows has no Ctrl-C for a windowless process")
-def test_a_stuck_greaseweazle_keeps_the_tracks_it_read(tmp_path, monkeypatch):
-    # Like gw: on Ctrl-C it writes the tracks read so far to the .scp and exits 1.
-    fake_gw = """
-import signal, sys, time
-log, scp = sys.argv[2], sys.argv[-1]
-def save(*args):
-    open(scp, "wb").write(b"SCP partial")
-    sys.exit(1)
-signal.signal(signal.SIGINT, save)
-open(log, "w").write("T0.0: Raw Flux (3 revs)\\n")
-time.sleep(30)
+# ADI's real --gw role, running a stand-in for gw's read: like gw, on Ctrl-C it writes
+# the tracks read so far to the .scp and exits 1. Run as: python -c FAKE_GW --gw LOG ... SCP
+FAKE_GW = """
+import sys, time
+sys.path.insert(0, {root!r})
+import greaseweazle.cli
+from adi import main
+
+def read():
+    scp = sys.argv[-1]
+    print("T0.0: Raw Flux (3 revs)", flush=True)
+    try:
+        for _ in range({tenths}):
+            time.sleep(0.1)
+    except KeyboardInterrupt:
+        open(scp, "wb").write(b"SCP partial")
+        return 1
+    open(scp, "wb").write(b"SCP whole")
+    return 0
+
+greaseweazle.cli.main = read
+sys.exit(main.run_greaseweazle(sys.argv[2:]))
 """
-    monkeypatch.setattr(methods, "self_command", lambda *args: [*tool(fake_gw), *args])
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def fake_gw(seconds):
+    return tool(FAKE_GW.format(root=ROOT, tenths=seconds * 10))
+
+
+@pytest.mark.parametrize(
+    "windows",
+    [
+        True,
+        pytest.param(
+            False,
+            marks=pytest.mark.skipif(os.name == "nt", reason="Windows has no Ctrl-C to send"),
+        ),
+    ],
+)
+def test_a_stuck_greaseweazle_keeps_the_tracks_it_read(tmp_path, monkeypatch, windows):
+    monkeypatch.setattr(methods, "IS_WIN", windows)  # Windows stops it by writing to it
+    monkeypatch.setattr(methods, "self_command", lambda *args: [*fake_gw(30), *args])
     monkeypatch.setattr(GreaseweazleRead, "quiet_limit", 1)
     out = tmp_path / "out"
     out.mkdir()
+    began = time.monotonic()
     outcome = GreaseweazleRead("A").run(make_job(tmp_path), str(out))
     assert outcome.status == "partial" and "stopped responding" in outcome.note
     assert (out / "GAME.scp").read_bytes() == b"SCP partial"
+    assert time.monotonic() - began < 10
+
+
+def run_fake_gw(tmp_path, seconds, stdin, listening):
+    scp = tmp_path / "GAME.scp"
+    log = tmp_path / "log.txt"
+    env = {**os.environ, methods.STOP_ON_INPUT: "1"} if listening else None
+    proc = subprocess.Popen(
+        [*fake_gw(seconds), "--gw", str(log), "read", str(scp)], stdin=stdin, env=env
+    )
+    return proc, scp, log
+
+
+def test_greaseweazle_stops_and_keeps_what_it_read_if_the_worker_goes_away(tmp_path):
+    proc, scp, log = run_fake_gw(tmp_path, 30, subprocess.PIPE, listening=True)
+    deadline = time.monotonic() + 20
+    while "T0.0" not in (log.read_text() if log.exists() else "") and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert proc.stdin
+    proc.stdin.close()  # what the worker ending does to the pipe
+    assert proc.wait(10) == 1
+    assert scp.read_bytes() == b"SCP partial"
+
+
+def test_greaseweazle_listens_only_when_the_worker_asks(tmp_path):
+    # The self-test runs the --gw role with no input at all, and it must run to the end.
+    proc, scp, _ = run_fake_gw(tmp_path, 1, subprocess.DEVNULL, listening=False)
+    assert proc.wait(20) == 0
+    assert scp.read_bytes() == b"SCP whole"

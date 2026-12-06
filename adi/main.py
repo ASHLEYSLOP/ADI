@@ -6,8 +6,11 @@
 --self-test OUT  checks the build works, for CI
 """
 
+import _thread
+import os
 import signal
 import sys
+import threading
 
 
 def main():
@@ -33,10 +36,14 @@ def run_greaseweazle(args):
     Windowed builds have no console, so gw's output goes to the log file named
     by the first argument, which the worker reads for progress.
     """
+    from adi.common import STOP_ON_INPUT
+
     log_path, gw_args = args[0], args[1:]
     # The worker stops gw with Ctrl-C (SIGINT) so it can save what it has read and turn
     # the drive off. Python ignores SIGINT if it was started ignoring it; make sure not.
     signal.signal(signal.SIGINT, signal.default_int_handler)
+    if os.environ.get(STOP_ON_INPUT):
+        threading.Thread(target=stop_on_input, daemon=True).start()
     log = open(log_path, "w", buffering=1, encoding="utf-8", errors="replace")
     saved = sys.stdout, sys.stderr, sys.argv
     sys.stdout = sys.stderr = log
@@ -51,6 +58,20 @@ def run_greaseweazle(args):
     finally:
         sys.stdout, sys.stderr, sys.argv = saved
         log.close()
+
+
+def stop_on_input():
+    """Takes a line from the worker, or the worker going away, as Ctrl-C.
+
+    Windows has no Ctrl-C to send to a program without a window, so there the worker
+    stops gw by writing a line to it (methods.stop). Ctrl-C makes gw turn the drive
+    off and save the tracks it has read.
+    """
+    try:
+        os.read(0, 1)  # waits for the line, or for the pipe to close
+    except OSError:  # nothing to listen to
+        return
+    _thread.interrupt_main()  # raises KeyboardInterrupt in gw, as Ctrl-C does
 
 
 def report_versions():

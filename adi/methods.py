@@ -24,6 +24,7 @@ from adi.common import (
     IS_WIN,
     NO_WINDOW,
     RAW_CD_SECTOR,
+    STOP_ON_INPUT,
     Cancelled,
     Status,
     data_sector,
@@ -129,17 +130,29 @@ QUIET_LIMIT = 10 * 60
 
 
 def run_tool(
-    job, cmd, log_path, parse=None, cwd=None, child_writes_log=False, quiet_limit=QUIET_LIMIT
+    job,
+    cmd,
+    log_path,
+    parse=None,
+    cwd=None,
+    child_writes_log=False,
+    quiet_limit=QUIET_LIMIT,
+    stops_on_input=False,
 ):
     """Runs a command-line tool, keeping its output in `log_path`, and returns its exit code.
 
     `parse(text)` is called with each line (or progress update) as it arrives.
     Stops the tool and raises Cancelled if the person closes the window. Stops it,
     and says so at the end of the log, if it prints nothing for `quiet_limit` seconds.
+    `stops_on_input`: the tool is ADI's --gw role, which can be stopped on Windows by
+    writing to it (see stop).
     """
     lines_done = threading.Event()
     unreadable: list[str] = []  # lines `parse` choked on
     heard = [time.monotonic()]  # when the tool last printed anything
+    env, stdin = tool_env(cmd[0]), subprocess.DEVNULL
+    if stops_on_input:
+        env, stdin = {**(os.environ if env is None else env), STOP_ON_INPUT: "1"}, subprocess.PIPE
 
     def feed(buffer):
         heard[0] = time.monotonic()
@@ -157,12 +170,12 @@ def run_tool(
     if child_writes_log:
         proc = subprocess.Popen(
             cmd,
-            stdin=subprocess.DEVNULL,
+            stdin=stdin,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             cwd=cwd,
             creationflags=NO_WINDOW,
-            env=tool_env(cmd[0]),
+            env=env,
         )
 
         def tail():
@@ -189,12 +202,12 @@ def run_tool(
         logf = open(log_path, "wb")
         proc = subprocess.Popen(
             cmd,
-            stdin=subprocess.DEVNULL,
+            stdin=stdin,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             cwd=cwd,
             creationflags=NO_WINDOW,
-            env=tool_env(cmd[0]),
+            env=env,
         )
 
         def pump():
@@ -222,6 +235,8 @@ def run_tool(
             stop(proc)
             break
         time.sleep(0.25)
+    if proc.stdin:
+        proc.stdin.close()
     lines_done.wait(10)
     if stuck:
         quiet = f"{quiet_limit // 60} minutes" if quiet_limit >= 120 else f"{quiet_limit} seconds"
@@ -237,11 +252,22 @@ def stop(proc):
     """Stops a tool: first as Ctrl-C would, then firmly.
 
     Ctrl-C lets a tool tidy up: Greaseweazle turns the drive motor off and saves the
-    tracks it has read. Windows has no Ctrl-C to send to a windowless process, so
-    there it's terminated straight away.
+    tracks it has read. Windows has no Ctrl-C to send to a program without a window,
+    so there ADI's --gw role is sent a line instead, which it takes as Ctrl-C
+    (main.stop_on_input), and any other tool is ended straight away.
     """
+    asked = True
     if not IS_WIN:
         proc.send_signal(signal.SIGINT)
+    elif proc.stdin and not proc.stdin.closed:
+        try:
+            proc.stdin.write(b"stop\n")
+            proc.stdin.close()
+        except OSError:  # it has just ended
+            pass
+    else:
+        asked = False
+    if asked:
         try:
             proc.wait(5)
             return
@@ -791,7 +817,15 @@ class GreaseweazleRead(Method):
                 done = self.reached[0] * self.heads + self.reached[1] + 1
                 job.progress(min(done / tracks, 1.0))
 
-        rc = run_tool(job, cmd, log, parse, child_writes_log=True, quiet_limit=self.quiet_limit)
+        rc = run_tool(
+            job,
+            cmd,
+            log,
+            parse,
+            child_writes_log=True,
+            quiet_limit=self.quiet_limit,
+            stops_on_input=True,
+        )
         note = last_lines(log, 2, r"error|fatal|fail")
         desc = self._description(log)
         if not os.path.exists(scp) or os.path.getsize(scp) == 0:

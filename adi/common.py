@@ -35,6 +35,10 @@ def data_sector(kind):
 # Keeps console tools from flashing a black window on Windows.
 NO_WINDOW = 0x08000000 if IS_WIN else 0
 
+# Set for ADI's --gw role when the worker starts it: gw then takes a line from the
+# worker, or the worker going away, as Ctrl-C (main.stop_on_input).
+STOP_ON_INPUT = "ADI_GW_STOP_ON_INPUT"
+
 
 class Status(StrEnum):
     """How a reading method, or a whole job, turned out. Each is also a plain string,
