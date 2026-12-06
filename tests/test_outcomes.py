@@ -591,6 +591,16 @@ def test_the_gw_role_logs_the_greaseweazle_versions(tmp_path, monkeypatch):
     ]
 
 
+def test_gw_read_still_opens_the_device_the_way_report_versions_relies_on():
+    # report_versions() wraps util.usb_open, so it sees the device only if gw read calls
+    # it through the util module (not a copy imported by name).
+    import inspect
+
+    from greaseweazle.tools import read
+
+    assert "util.usb_open(" in inspect.getsource(read.main)
+
+
 def test_receipt_text(tmp_path):
     os.makedirs(tmp_path / "Other attempts" / "dd")
     write(tmp_path / "GAME.img", b"B" * 1024)

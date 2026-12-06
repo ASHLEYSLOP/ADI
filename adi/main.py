@@ -59,6 +59,8 @@ def report_versions():
     The firmware and model are only known once gw has opened the device, so this
     wraps gw's own usb_open to print them then. ("gw info" would say the same, but it
     also looks online for newer firmware.) Lines start "ADI:" so they can be found.
+    This relies on gw's tools calling util.usb_open through the module, as the pinned
+    v1.23 does; tests/test_outcomes.py checks that, so an upgrade that changes it fails.
     """
     from greaseweazle import __version__
     from greaseweazle.tools import util
