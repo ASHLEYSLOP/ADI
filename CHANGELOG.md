@@ -25,7 +25,8 @@
   indexers) without asking, and asks only when a real app is using it: Image anyway,
   Try again or Cancel. Before, a Mac took the disk without a word. Windows now locks
   the disk while it's read, and Linux switches it to read-only rather than force it.
-  The receipt says how ADI got the disk.
+  A Mac checking a disk that was taken out without ejecting is waited for. The
+  receipt says how ADI got the disk.
 - ADI won't image the disk it's running from.
 - **Clearer messages** when a failure isn't the disk's fault (Greaseweazle
   firmware, no free space, no permission), when there's no way to read a kind of
@@ -44,7 +45,7 @@
 - Images are saved to the disk before their checksums are worked out.
 - What redumper's second pass left unread is counted, not what its first pass
   started with.
-- A Mac disk that isn't ejected is mounted again.
+- A Mac disk that isn't ejected is mounted again, if it was mounted before.
 - On Windows, a disk's size is never guessed.
 - A different disk put in the drive after you picked one isn't imaged.
 - System tools started from the Linux app work.
@@ -52,7 +53,7 @@
 
 ### Behind the scenes
 - Every dependency and GitHub Action is pinned to an exact version.
-- From 21 tests to 286, plus formatting, lint and type checks in CI. Each build
+- From 21 tests to 312, plus formatting, lint and type checks in CI. Each build
   checks it can decode a floppy.
 - New: ARCHITECTURE.md (how ADI works) and SMOKE_TEST.md (what to try on real
   drives).
