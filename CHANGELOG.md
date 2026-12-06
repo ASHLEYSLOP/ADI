@@ -53,7 +53,7 @@
 
 ### Behind the scenes
 - Every dependency and GitHub Action is pinned to an exact version.
-- From 21 tests to 312, plus formatting, lint and type checks in CI. Each build
+- From 21 tests to 313, plus formatting, lint and type checks in CI. Each build
   checks it can decode a floppy.
 - New: ARCHITECTURE.md (how ADI works) and SMOKE_TEST.md (what to try on real
   drives).
