@@ -156,6 +156,9 @@ single question.**
 - [ ] **A file browser on the disk**: a Finder, Explorer or Files window open at the
       disk's top, then in a folder of pictures, then with a preview open and closed.
       ADI shouldn't ask about Finder browsing, Quick Look, Explorer or Files.
+- [ ] **A Finder window while Spotlight indexes** (Mac): put in a disk with lots of
+      files, open it in Finder at once, and click Make Image while Spotlight is still
+      indexing it. ADI shouldn't ask; the receipt should say "taken from Spotlight".
 - [ ] **A terminal in the disk**: `cd` into the disk in Terminal (or a Linux
       terminal). ADI should ask "Terminal is using this disk (a window's current
       folder is on it)." Check Try again works after you `cd` away, and that the

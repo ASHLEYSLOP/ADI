@@ -103,13 +103,23 @@ class Mac:
     """Replays diskutil's answers to MacDisk, one per unmount, the last one forever."""
 
     def __init__(
-        self, monkeypatch, answers, force=(0, FORCED), checking=(), writable=True, lsof="", ps=None
+        self,
+        monkeypatch,
+        answers,
+        force=(0, FORCED),
+        checking=(),
+        writable=True,
+        lsof="",
+        ps=None,
+        users=None,
     ):
         self.answers, self.force, self.checking = list(answers), force, list(checking)
         self.ran: list[list[str]] = []
         self.writable, self.lsof = writable, lsof
         self.ps = {4242: "1 /Applications/Backup.app/Contents/MacOS/Backup", **(ps or {})}
         monkeypatch.setattr(access, "run_quiet", self.run)
+        # What libproc says keeps the disk from unmounting; None: it couldn't be asked.
+        monkeypatch.setattr(access, "volume_users", lambda place: users, raising=False)
 
     def run(self, cmd, timeout=60):
         self.ran.append(cmd)
@@ -295,6 +305,50 @@ def test_an_app_is_found_even_when_diskutil_names_no_one(monkeypatch):
     with pytest.raises(Cancelled):
         take(job, MacDisk(FLOPPY))
     assert job.asked == [("sleep", "")]
+
+
+# lsof on this Mac with the disk's top folder open only to watch it, as a Finder window
+# holds it (O_EVTONLY; recorded from a process doing that, named Finder here), and a
+# file on it open to read (named mds, Spotlight, here). lsof can't tell the two apart.
+LSOF_FINDER = (
+    "p81602\ncFinder\nf3\nar\nn/Volumes/ADITEST\np81603\ncmds\nf3\nar\nn/Volumes/ADITEST/f.txt\n"
+)
+PS_FINDER = {
+    81602: "1 /System/Library/CoreServices/Finder.app/Contents/MacOS/Finder",
+    81603: "1 /System/Library/Frameworks/CoreServices.framework/Frameworks/Metadata.framework/"
+    "Versions/A/Support/mds",
+}
+
+
+def test_a_finder_window_open_on_the_disk_isnt_asked_about(monkeypatch):
+    # libproc, like Disk Arbitration, leaves out the watch: it doesn't hold the disk.
+    Mac(monkeypatch, [(1, SPOTLIGHT)], lsof=LSOF_FINDER, ps=PS_FINDER, users={81603})
+    job = Asker()
+    got, _ = take(job, MacDisk(FLOPPY))
+    assert job.asked == [] and got.words == "taken from Spotlight after 60 s"
+
+
+def test_an_app_with_a_file_open_on_the_disk_is_still_asked_about(monkeypatch):
+    Mac(monkeypatch, [(1, SPOTLIGHT)], lsof=LSOF_FINDER, ps=PS_FINDER, users={81602, 81603})
+    job = Asker(["anyway"])
+    take(job, MacDisk(FLOPPY))
+    assert job.asked == [("Finder", "")]
+
+
+def test_something_lsof_didnt_list_is_still_asked_about(monkeypatch):
+    Mac(monkeypatch, [(1, SPOTLIGHT)], lsof=LSOF_FINDER, ps=PS_FINDER, users={81603, 4242})
+    job = Asker(["anyway"])
+    take(job, MacDisk(FLOPPY))
+    assert job.asked == [("Backup", "")]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="libproc is macOS's")
+def test_libproc_names_a_process_with_a_file_open_on_the_volume(tmp_path):
+    held = tmp_path / "held.txt"
+    held.write_text("x")
+    with open(held):
+        users = access.volume_users(str(tmp_path))
+    assert users is not None and os.getpid() in users
 
 
 def test_a_disk_being_checked_is_waited_for(monkeypatch):

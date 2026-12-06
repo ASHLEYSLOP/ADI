@@ -127,6 +127,10 @@ Each system does it its own way:
 
 - **Mac** (`MacDisk`): `diskutil unmountDisk`, read for "dissented by PID n (path)"
   and the parent (a shell's terminal app). "Already unmounted" counts as done.
+  diskutil names only one holder, so before taking over ADI lists all of them
+  (`volume_users`, libproc's `proc_listpidspath`, the check Disk Arbitration makes),
+  which leaves out a Finder window open on the disk: it only watches, and doesn't
+  hold the disk. `lsof` adds which of them are writing.
   Taking over is `diskutil unmountDisk force`. The disk is mounted again afterwards
   only if ADI unmounted it and it's still in.
 - **Windows** (`WinDisk`): a lock on the volume (`winapi.VolumeLock`), tried every

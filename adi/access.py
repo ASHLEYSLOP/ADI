@@ -258,6 +258,43 @@ def lsof_holders(output):
     return [h for pid, h in found.items() if pid != os.getpid()]
 
 
+def volume_users(place):
+    """The processes that keep the volume holding `place` from unmounting, from
+    libproc (as root it sees every process), or None if it can't be asked.
+
+    It's the check Disk Arbitration itself makes before an unmount, so it leaves out
+    opens that only watch for changes (O_EVTONLY), which is what a Finder window, or
+    an app watching a folder, holds. Those don't stop an unmount."""
+    import ctypes
+
+    all_pids, is_volume, not_watches = 1, 1, 2  # PROC_ALL_PIDS, PROC_LISTPIDSPATH_*
+    try:
+        call = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True).proc_listpidspath
+    except (OSError, AttributeError):
+        return None
+    call.argtypes = [
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_char_p,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+        ctypes.c_int,
+    ]
+    call.restype = ctypes.c_int
+    room = 4096
+    while True:
+        pids = (ctypes.c_int * room)()
+        size = call(
+            all_pids, 0, os.fsencode(place), is_volume | not_watches, pids, ctypes.sizeof(pids)
+        )
+        if size < 0:
+            log.warning("libproc couldn't list who uses %s: errno %s", place, ctypes.get_errno())
+            return None
+        if size < ctypes.sizeof(pids) or room >= 1 << 20:  # not full, so that's everyone
+            return {pids[i] for i in range(size // ctypes.sizeof(ctypes.c_int))}
+        room *= 4
+
+
 class MacDisk:
     """A Mac's part: diskutil, and the disk's own `diskN` name."""
 
@@ -304,13 +341,21 @@ class MacDisk:
         return "let go normally" if took < 5 else f"let go after {seconds(took)}"
 
     def holders(self):
-        """Everything with a file or folder on the disk open, from lsof, which as root
-        sees every process. diskutil names only the first it finds."""
+        """Everything that keeps the disk from unmounting (diskutil names only the
+        first it finds). That's what volume_users() says; lsof adds which of them
+        write. lsof alone would also list a Finder window open on the disk, which
+        doesn't hold it, and asking about Finder then would be a false "busy"."""
         code, out = run_quiet(["mount"], timeout=10)
         found = []
         for place in mac_mounts(self.id, out) if code == 0 else []:
             code, out = run_quiet(["lsof", "-F", "pcan", "+f", "--", place], timeout=30)
-            found += lsof_holders(out)
+            listed = lsof_holders(out)
+            users = volume_users(place)
+            if users is not None:
+                named = {h.pid for h in listed}
+                listed = [h for h in listed if h.pid in users]
+                listed += [Holder(pid, "") for pid in sorted(users - named) if pid != os.getpid()]
+            found += listed
         for h in found:
             h.program, h.parent = self._program(h.pid)
         return found
