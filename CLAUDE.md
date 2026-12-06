@@ -13,12 +13,12 @@ Run these before every commit. CI runs the same ones and must stay green.
 
 ```bash
 python -m pip install -r requirements-dev.txt   # once: exact versions of everything
-ruff format --check . && ruff check .           # formatting and lint
+python -m ruff format --check . && python -m ruff check .   # formatting and lint
 python tools/typecheck.py                       # type checks as Mac, Windows and Linux (3 "Success")
 python -m pytest -q                             # tests; no drives needed
 ```
 
-`ruff format .` fixes the formatting. Code for one system needs a guard like
+`python -m ruff format .` fixes the formatting. Code for one system needs a guard like
 `if not IS_LINUX: return`, or the other systems' type checks fail.
 
 ### Tests
@@ -47,7 +47,7 @@ python -m pytest -q                             # tests; no drives needed
 
 ### Logging
 
-- One logger per module: `log = logging.getLogger(__name__)`. `adi/logs.py` decides
+- One logger per module that logs: `log = logging.getLogger(__name__)`. `adi/logs.py` decides
   where it goes. Don't use `print`: a windowed build has no console.
 - The worker, which may run as an administrator, writes only inside its work
   folder.
