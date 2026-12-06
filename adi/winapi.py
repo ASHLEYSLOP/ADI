@@ -37,6 +37,7 @@ IOCTL_DISK_GET_LENGTH_INFO = 0x0007405C
 IOCTL_CDROM_GET_DRIVE_GEOMETRY = 0x0002404C
 IOCTL_CDROM_READ_TOC = 0x00024000
 IOCTL_CDROM_GET_LAST_SESSION = 0x00024038
+IOCTL_CDROM_GET_CONFIGURATION = 0x00024058
 IOCTL_STORAGE_CHECK_VERIFY2 = 0x002D0800
 IOCTL_STORAGE_GET_DEVICE_NUMBER = 0x002D1080
 IOCTL_STORAGE_QUERY_PROPERTY = 0x002D1400
@@ -433,6 +434,22 @@ def sessions(letter):
     try:
         out = ioctl(h, IOCTL_CDROM_GET_LAST_SESSION, outsize=12)  # CDROM_TOC_SESSION_DATA
         return (out[2], out[3]) if out and len(out) >= 4 else None
+    finally:
+        k32.CloseHandle(h)
+
+
+def disc_profile(letter):
+    """The MMC profile of the disc in the drive (see disc.CD_PROFILES), or None."""
+    h = open_handle("\\\\.\\" + letter, GENERIC_READ)
+    if not h:
+        return None
+    try:
+        # GET_CONFIGURATION_IOCTL_INPUT: the profile list feature (0), only that one
+        # (SCSI_GET_CONFIGURATION_REQUEST_TYPE_ONE, 2), then two reserved pointers.
+        query = struct.pack("<II", 0, 2) + bytes(2 * ctypes.sizeof(ctypes.c_void_p))
+        out = ioctl(h, IOCTL_CDROM_GET_CONFIGURATION, query, 1024)
+        # GET_CONFIGURATION_HEADER: DataLength[4], Reserved[2], CurrentProfile[2].
+        return struct.unpack_from(">H", out, 6)[0] if out and len(out) >= 8 else None
     finally:
         k32.CloseHandle(h)
 

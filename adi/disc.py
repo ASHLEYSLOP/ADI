@@ -2,9 +2,10 @@
 
 ADI's plainer copies (ADI's copier, hdiutil, ddrescue, dd) read a CD through the
 system, which hands out only its data track. For a data-only, single-session CD or
-a DVD that's the whole disc, so such a copy is complete. For a disc with audio
+a DVD that's the whole disc, so such a copy is complete. For a CD with audio
 tracks or more sessions it isn't, and ADI should say so. Only evidence of more
-counts: if the layout can't be read, the copy is taken as complete.
+counts: if the layout can't be read, the copy is taken as complete. So is any DVD
+(or BD), whatever its sessions or borders say: only a CD's layout is read.
 
 The layout comes from redumper's .cue when it made one, or else from the system.
 The system readers haven't been tried on real drives yet (see SMOKE_TEST.md).
@@ -92,6 +93,9 @@ def from_drutil(text, disk_id):
         name = re.search(r"Name:\s*/dev/(\w+)", drive)
         if not name or name.group(1) != disk_id:
             continue
+        kind = re.search(r"Type:\s*(\S+)", drive)
+        if kind and not kind.group(1).upper().startswith("CD"):  # a DVD or BD
+            return None
         tracks = re.search(r"Tracks:\s*(\d+)", drive)
         sessions = re.search(r"Sessions:\s*(\d+)", drive)
         if not (tracks and sessions):
@@ -100,23 +104,45 @@ def from_drutil(text, disk_id):
     return None
 
 
+# The MMC profiles (what kind of disc is in a drive) of a CD-ROM, CD-R and CD-RW.
+# 0x10 and up are DVDs, BDs and HD DVDs; 0 is "no disc" or "can't say".
+CD_PROFILES = (0x08, 0x09, 0x0A)
+
+
 def read_layout(target):
-    """Asks the system for the layout of the CD in `target`'s drive. None if it can't."""
+    """Asks the system for the layout of the CD in `target`'s drive. None if it can't,
+    or if the disc isn't a CD."""
     try:
         if IS_MAC:
             code, out = run_quiet(["drutil", "status"], timeout=20)
             return from_drutil(out, target.id) if code == 0 else None
         if IS_LINUX:
-            return _linux_layout(target.id)
+            return _linux_layout(target.id) if _linux_is_cd(target.id) else None
         if IS_WIN:
             from adi import winapi
 
+            profile = winapi.disc_profile(target.id)
+            if profile and profile not in CD_PROFILES:
+                return None
             toc = winapi.read_toc(target.id)
             sessions = winapi.sessions(target.id) or (1, 1)
             return from_toc(toc, *sessions)
     except OSError:
         pass
     return None
+
+
+DVD_OR_BD = ("ID_CDROM_MEDIA_DVD", "ID_CDROM_MEDIA_BD", "ID_CDROM_MEDIA_HDDVD")
+
+
+def _linux_is_cd(path):
+    """False if udev says the disc in `path` is a DVD, BD or HD DVD; True if it's a CD,
+    or udev can't say."""
+    code, out = run_quiet(["udevadm", "info", "--query=property", f"--name={path}"], timeout=10)
+    if code != 0:
+        return True
+    said = (line.partition("=") for line in out.splitlines())
+    return not any(key.startswith(DVD_OR_BD) and value == "1" for key, _, value in said)
 
 
 def _linux_layout(path):

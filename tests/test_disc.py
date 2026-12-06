@@ -1,9 +1,11 @@
 """Reading a CD's layout: what a copy of only its data track would lack."""
 
 import struct
+from types import SimpleNamespace
 
 import pytest
 
+import adi
 from adi import disc
 from adi.common import Target
 from adi.disc import UNKNOWN, Layout
@@ -113,3 +115,45 @@ def test_on_a_mac_the_layout_comes_from_drutil(monkeypatch):
     monkeypatch.setattr(disc, "run_quiet", lambda cmd, timeout=60: (0, DRUTIL))
     cd = Target(kind="optical", id="disk4", name="CD or DVD")
     assert disc.read_layout(cd) == Layout(12, UNKNOWN, 1)
+
+
+def on(monkeypatch, system):
+    """Makes disc.py act as it does on `system` ("mac", "linux" or "win")."""
+    for name in ("mac", "linux", "win"):
+        monkeypatch.setattr(disc, f"IS_{name.upper()}", name == system)
+
+
+def test_drutil_doesnt_read_a_dvds_layout():
+    # A DVD read through the system is the whole disc, whatever its borders say.
+    dvd = DRUTIL.replace("Type: CD-ROM", "Type: DVD+R ").replace("Sessions: 1", "Sessions: 2")
+    assert disc.from_drutil(dvd, "disk4") is None
+
+
+# `udevadm info --query=property --name=/dev/sr0`, cut down
+UDEV_CD = "DEVNAME=/dev/sr0\nID_CDROM=1\nID_CDROM_MEDIA=1\nID_CDROM_MEDIA_CD=1\n"
+UDEV_DVD = "DEVNAME=/dev/sr0\nID_CDROM=1\nID_CDROM_DVD=1\nID_CDROM_MEDIA_DVD_PLUS_R=1\n"
+
+
+@pytest.mark.real_layout
+@pytest.mark.parametrize(("udev", "layout"), [(UDEV_CD, Layout(2, 0, 2)), (UDEV_DVD, None)])
+def test_on_linux_only_a_cds_layout_is_read(monkeypatch, udev, layout):
+    on(monkeypatch, "linux")
+    monkeypatch.setattr(disc, "run_quiet", lambda cmd, timeout=60: (0, udev))
+    monkeypatch.setattr(disc, "_linux_layout", lambda path: Layout(2, 0, 2))
+    assert disc.read_layout(Target(kind="optical", id="/dev/sr0", name="CD")) == layout
+
+
+@pytest.mark.real_layout
+@pytest.mark.parametrize(
+    ("profile", "layout"), [(0x09, Layout(2, 1, 1)), (0x1B, None), (None, Layout(2, 1, 1))]
+)
+def test_on_windows_only_a_cds_layout_is_read(monkeypatch, profile, layout):
+    # 0x09 a CD-R, 0x1B a DVD+R; None: the drive won't say.
+    on(monkeypatch, "win")
+    fake = SimpleNamespace(
+        disc_profile=lambda letter: profile,
+        read_toc=lambda letter: toc((1, True), (2, False)),
+        sessions=lambda letter: (1, 1),
+    )
+    monkeypatch.setattr(adi, "winapi", fake, raising=False)
+    assert disc.read_layout(Target(kind="optical", id="E:", name="CD")) == layout

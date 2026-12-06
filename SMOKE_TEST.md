@@ -58,8 +58,10 @@ Use a game CD that also has CD audio tracks.
       which this copy doesn't have." on Windows and Linux. A Mac can't tell audio
       tracks apart, so there it should say "The disc has N tracks, and this copy
       has only the first." Check N against the CD's track list.
-- [ ] Do the same with a data-only CD and with a DVD. Neither should say
-      INCOMPLETE.
+- [ ] Do the same with a data-only CD, a pressed DVD and a DVD±R burned in more
+      than one session. None should say INCOMPLETE. On Linux, note whether
+      `udevadm info --query=property --name=/dev/sr0` lists ID_CDROM_MEDIA_DVD
+      lines for the DVDs: ADI goes by them.
 - [ ] If you have one, read an Enhanced CD (a music CD with a data part) with
       `ADI_DEV_FAIL=redumper`. Its receipt should say "The disc has more than one
       session".
