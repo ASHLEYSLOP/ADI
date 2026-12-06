@@ -1168,3 +1168,11 @@ def test_a_data_track_copy_is_still_tried_after_one_with_unreadable_parts(worker
     monkeypatch.setattr(worker, "chain_for", lambda target: chain)
     run_job(CD, FakeLink(), ARGS)
     assert chain[2].ran
+
+
+def test_the_window_is_told_before_finishing_up(worker_env, monkeypatch):
+    monkeypatch.setattr(worker, "chain_for", lambda target: [Writes("only", Outcome("complete"))])
+    link = FakeLink()
+    run_job(ZIP, link, ARGS)
+    said = [m.get("text", m["type"]) for m in link.sent]
+    assert said.index("finishing") == said.index("Finishing up…") - 1

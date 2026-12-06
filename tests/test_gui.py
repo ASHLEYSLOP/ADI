@@ -384,6 +384,13 @@ def test_stop_shows_once_the_worker_is_reading_and_goes_when_its_done():
     assert not window.stop_shown
 
 
+def test_stop_goes_once_the_worker_is_finishing_up():
+    # Working out checksums can't be stopped, so the button would do nothing.
+    window = connected()
+    window.handle({"type": "finishing", "gen": 1})
+    assert not window.stop_shown
+
+
 def test_stop_keeps_what_was_read_without_asking(homes, monkeypatch):
     temp, downloads = homes
     monkeypatch.setattr(gui.messagebox, "askyesno", lambda *a, **k: pytest.fail("asked"))

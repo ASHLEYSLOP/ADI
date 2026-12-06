@@ -345,6 +345,7 @@ def finalize(job, best, attempts, started, stopped=None, error=None):
                 ):
                     shutil.copy2(p, os.path.join(logs, f"{a.method.id} {entry}"))
 
+    job.link.send({"type": "finishing"})  # nothing to stop now: Stop goes
     job.send_status("Finishing up…", None)
     info = {
         "target": job.target,

@@ -692,6 +692,8 @@ class App:
             if not self.stopping:  # "Stopping…" stays until the result
                 self.say(msg["text"])
             self.progress(msg.get("fraction"))
+        elif kind == "finishing":  # checksums and the receipt, which Stop can't stop
+            self.hide_stop()
         elif kind == "done":
             self.job_done = True
             self.finish(msg)
