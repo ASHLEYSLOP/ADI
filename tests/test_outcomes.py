@@ -1,0 +1,539 @@
+"""Characterization tests: they pin down what ADI does today, not what it should do.
+
+Each method turns a tool's exit code, log and output files into "complete", "partial" or
+"failed", and the worker turns those into the folder and receipt you get. These tests
+record that behavior so a later change to it is deliberate and visible. A test whose name
+says "today" pins behavior that may be wrong; change it only together with the fix.
+"""
+
+import argparse
+import datetime
+import os
+from types import SimpleNamespace
+
+import pytest
+
+from adi import methods, worker
+from adi.common import APP_NAME, VERSION, Cancelled, DiskGone, Target, UserError
+from adi.methods import (
+    Cdrdao,
+    DdCopy,
+    Ddrescue,
+    GreaseweazleRead,
+    HdiutilCopy,
+    Method,
+    Outcome,
+    Redumper,
+    RescueCopy,
+)
+from adi.receipt import write_receipt
+from adi.worker import Job, finalize, needed_space, orchestrate, run_job
+from tests.test_rescue import FakeDevice, make
+from tests.test_worker import FakeLink
+
+
+def write(path, data):
+    with open(path, "wb") as f:
+        f.write(data if isinstance(data, bytes) else data.encode())
+
+
+class Tools:
+    """Stands in for methods.run_tool. Each call runs the next scripted step, which gets
+    (cmd, log_path) and returns the exit code."""
+
+    def __init__(self, *steps):
+        self.steps, self.calls = list(steps), []
+
+    def __call__(self, job, cmd, log_path, parse=None, cwd=None, child_writes_log=False):
+        self.calls.append(list(cmd))
+        return self.steps.pop(0)(cmd, log_path)
+
+
+def make_job(tmp_path, kind="removable", **extra):
+    target = Target(kind=kind, id="disk9", name="Disk", label="GAME", size=1474560, extra=extra)
+    work = tmp_path / "work"
+    work.mkdir()
+    return Job(target, FakeLink(), str(work), "GAME")
+
+
+def out_dir(tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    return str(out)
+
+
+# ---------------------------------------------------------------- Greaseweazle
+
+
+def gw_step(rc, scp_bytes=None, log=""):
+    def step(cmd, log_path):
+        write(log_path, log)
+        if scp_bytes is not None:
+            write(cmd[-1], scp_bytes)
+        return rc
+
+    return step
+
+
+def run_gw(tmp_path, monkeypatch, step):
+    tools = Tools(step)
+    monkeypatch.setattr(methods, "run_tool", tools)
+    out = out_dir(tmp_path)
+    return GreaseweazleRead("A").run(make_job(tmp_path, kind="flux"), out), tools, out
+
+
+def test_gw_command_line(tmp_path, monkeypatch):
+    _, tools, out = run_gw(tmp_path, monkeypatch, gw_step(0, b"SCP"))
+    log = os.path.join(out, "GAME greaseweazle log.txt")
+    scp = os.path.join(out, "GAME.scp")
+    tail = ["--gw", log, "read", "--device", "disk9", "--drive", "A", "--revs", "3", scp]
+    assert tools.calls[0][-len(tail) :] == tail
+
+
+def test_gw_exit_0_with_a_file_is_complete(tmp_path, monkeypatch):
+    outcome, _, _ = run_gw(tmp_path, monkeypatch, gw_step(0, b"SCP"))
+    assert outcome.status == "complete"
+    assert outcome.description == (
+        "raw flux, SuperCard Pro (.scp) format, 3 revolutions per track, "
+        "cylinders 0-81, both sides, Greaseweazle drive A"
+    )
+
+
+def test_gw_today_ignores_command_failed_in_the_log_when_exit_is_0(tmp_path, monkeypatch):
+    # gw prints "Command Failed" and still exits 0 after hardware errors. Today only the
+    # exit code and the file are checked, so this counts as complete.
+    log = "T0.0: Raw Flux (1 revs)\nCommand Failed: GetFluxStatus: No Index\n"
+    outcome, _, _ = run_gw(tmp_path, monkeypatch, gw_step(0, b"SCP", log))
+    assert outcome.status == "complete" and outcome.note == ""
+
+
+def test_gw_error_exit_with_a_file_is_partial_with_an_unknown_amount(tmp_path, monkeypatch):
+    log = "T40.1: Raw Flux\nFATAL ERROR: USB disconnected\n"
+    outcome, _, _ = run_gw(tmp_path, monkeypatch, gw_step(1, b"SCP", log))
+    assert outcome.status == "partial" and outcome.bad_bytes == 1 << 30
+    assert outcome.note == "FATAL ERROR: USB disconnected"
+
+
+def test_gw_no_file_is_failed_with_the_log_error(tmp_path, monkeypatch):
+    log = "Command Failed: GetFluxStatus: No Index\n"
+    outcome, _, _ = run_gw(tmp_path, monkeypatch, gw_step(0, b"", log))
+    assert outcome.status == "failed" and outcome.note == "Command Failed: GetFluxStatus: No Index"
+
+
+def test_gw_no_file_and_quiet_log_says_the_exit_code(tmp_path, monkeypatch):
+    outcome, _, _ = run_gw(tmp_path, monkeypatch, gw_step(2))
+    assert outcome.status == "failed" and outcome.note == "gw exited with code 2"
+
+
+# ---------------------------------------------------------------- redumper
+
+
+@pytest.fixture
+def redumper(monkeypatch):
+    monkeypatch.setattr(Redumper, "_prepare", lambda self, work: "redumper")
+    monkeypatch.setattr(Redumper, "_drive", staticmethod(lambda target: "disk4"))
+    monkeypatch.setattr(methods, "redumper_version", lambda: "b778")
+
+
+CUE = "FILE x BINARY\n  TRACK 01 MODE1/2352\nFILE y BINARY\n  TRACK 02 AUDIO\n"
+
+
+def make_image(cmd):
+    out, base = cmd[-2].split("=", 1)[1], cmd[-1].split("=", 1)[1]
+    write(os.path.join(out, base + ".cue"), CUE)
+    write(os.path.join(out, base + " (Track 1).bin"), b"bin")
+
+
+def dump_only(rc, log=""):
+    def step(cmd, log_path):
+        out, base = cmd[-2].split("=", 1)[1], cmd[-1].split("=", 1)[1]
+        write(os.path.join(out, base + ".scram"), b"scram")
+        write(log_path, log)
+        return rc
+
+    return step
+
+
+def image_step(rc):
+    def step(cmd, log_path):
+        make_image(cmd)
+        return rc
+
+    return step
+
+
+def nothing(rc):
+    return lambda cmd, log_path: rc
+
+
+def run_redumper(tmp_path, monkeypatch, *steps):
+    tools = Tools(*steps)
+    monkeypatch.setattr(methods, "run_tool", tools)
+    out = out_dir(tmp_path)
+    outcome = Redumper().run(make_job(tmp_path, kind="optical"), out)
+    return outcome, [c[1] for c in tools.calls], tools, out
+
+
+def test_redumper_clean_dump(tmp_path, monkeypatch, redumper):
+    outcome, steps, tools, out = run_redumper(tmp_path, monkeypatch, image_step(0))
+    assert steps == ["disc"] and outcome.status == "complete"
+    assert tools.calls[0] == [
+        "redumper",
+        "disc",
+        "--retries=20",
+        "--drive=disk4",
+        f"--image-path={out}",
+        "--image-name=GAME",
+    ]
+    assert outcome.description == "BIN/CUE, 2 tracks (1 audio), made with redumper b778"
+
+
+def test_redumper_errors_then_refine_and_split_work(tmp_path, monkeypatch, redumper):
+    outcome, steps, _, _ = run_redumper(
+        tmp_path, monkeypatch, dump_only(1), nothing(0), image_step(0)
+    )
+    assert steps == ["disc", "refine", "split"] and outcome.status == "complete"
+
+
+def test_redumper_force_split_is_partial_with_error_samples(tmp_path, monkeypatch, redumper):
+    log = "SCSI: 3 samples\nC2: 1 samples\nerror: SCSI/read/data errors detected\nSCSI: 10 samples\nC2: 5 samples\n"
+    outcome, steps, _, _ = run_redumper(
+        tmp_path, monkeypatch, dump_only(1, log), nothing(0), nothing(1), image_step(1)
+    )
+    assert steps == ["disc", "refine", "split", "split"]
+    assert outcome.status == "partial" and outcome.bad_bytes == (10 + 5) * 4
+    assert outcome.note == "error: SCSI/read/data errors detected"
+    assert outcome.description.endswith("; some sectors had read errors (split with --force-split)")
+
+
+def test_redumper_force_split_with_no_counts_assumes_one_sector(tmp_path, monkeypatch, redumper):
+    outcome, _, _, _ = run_redumper(
+        tmp_path, monkeypatch, dump_only(1), nothing(0), nothing(1), image_step(1)
+    )
+    assert outcome.status == "partial" and outcome.bad_bytes == 2352
+
+
+def test_redumper_nothing_dumped_is_failed(tmp_path, monkeypatch, redumper):
+    outcome, steps, _, _ = run_redumper(tmp_path, monkeypatch, nothing(5))
+    assert steps == ["disc"] and outcome.status == "failed"
+    assert outcome.note == "redumper exited with code 5"
+
+
+def test_redumper_split_that_never_makes_an_image_is_failed(tmp_path, monkeypatch, redumper):
+    outcome, steps, _, _ = run_redumper(
+        tmp_path, monkeypatch, dump_only(1), nothing(0), nothing(1), nothing(1)
+    )
+    assert steps == ["disc", "refine", "split", "split"] and outcome.status == "failed"
+    assert outcome.note == "redumper exited with code 1"
+
+
+# ---------------------------------------------------------------- ADI's own copier
+
+
+def run_rescue(tmp_path, monkeypatch, dev):
+    dev.close = lambda: None
+    monkeypatch.setattr(methods.rawdev, "open_device", lambda path, kind: dev)
+    out = out_dir(tmp_path)
+    return RescueCopy().run(make_job(tmp_path, path="unused"), out), out
+
+
+def test_rescue_copy_with_bad_sectors_is_partial_with_a_map(tmp_path, monkeypatch):
+    outcome, out = run_rescue(tmp_path, monkeypatch, FakeDevice(make(512 * 64), bad={3, 4}))
+    assert outcome.status == "partial" and outcome.bad_bytes == 2 * 512
+    assert outcome.note == "2 unreadable sectors, filled with zeros"
+    assert sorted(os.listdir(out)) == ["GAME unreadable sectors.txt", "GAME.img"]
+
+
+def test_rescue_copy_that_reads_nothing_is_failed_and_leaves_no_image(tmp_path, monkeypatch):
+    outcome, out = run_rescue(tmp_path, monkeypatch, FakeDevice(make(512 * 8), bad=range(8)))
+    assert outcome.status == "failed" and outcome.note == "no sector of unused could be read"
+    assert os.listdir(out) == []
+
+
+# ---------------------------------------------------------------- hdiutil, cdrdao, ddrescue, dd
+
+
+def test_hdiutil_success_renames_cdr(tmp_path, monkeypatch):
+    def step(cmd, log_path):
+        write(cmd[-1] + ".cdr", b"img")
+        return 0
+
+    monkeypatch.setattr(methods, "run_tool", Tools(step))
+    out = out_dir(tmp_path)
+    outcome = HdiutilCopy().run(make_job(tmp_path), out)
+    assert outcome.status == "complete" and os.listdir(out) == ["GAME.img"]
+
+
+def test_hdiutil_failure_removes_cdr(tmp_path, monkeypatch):
+    def step(cmd, log_path):
+        write(cmd[-1] + ".cdr", b"half")
+        write(log_path, "hdiutil: create failed - Resource busy\n")
+        return 1
+
+    monkeypatch.setattr(methods, "run_tool", Tools(step))
+    out = out_dir(tmp_path)
+    outcome = HdiutilCopy().run(make_job(tmp_path), out)
+    assert outcome.status == "failed" and os.listdir(out) == []
+    assert outcome.note == "hdiutil: create failed - Resource busy"
+
+
+def test_cdrdao_is_complete_when_it_exits_0_with_a_bin(tmp_path, monkeypatch):
+    def step(cmd, log_path):
+        write(cmd[cmd.index("--datafile") + 1], b"bin")
+        return 0
+
+    monkeypatch.setattr(methods, "run_tool", Tools(step))
+    monkeypatch.setattr(methods.shutil, "which", lambda name: None)  # no toc2cue
+    outcome = Cdrdao().run(make_job(tmp_path, kind="optical"), out_dir(tmp_path))
+    assert outcome.status == "complete"
+
+
+def ddrescue_step(rc, mapfile):
+    def step(cmd, log_path):
+        write(cmd[-2], b"x" * 4096)
+        if mapfile is not None:
+            write(cmd[-1], mapfile)
+        return rc
+
+    return step
+
+
+GOOD_MAP = "# Mapfile\n0x00001000  +  1\n0x00000000  0x00001000  +\n"
+BAD_MAP = "# Mapfile\n0x00001000  +  1\n0x00000000  0x00000C00  +\n0x00000C00  0x00000400  -\n"
+
+
+@pytest.mark.parametrize(
+    ("rc", "mapfile", "status", "bad"),
+    [
+        (0, GOOD_MAP, "complete", 0),
+        (0, BAD_MAP, "partial", 0x400),
+        (1, GOOD_MAP, "partial", 1),  # error exit but nothing marked bad: 1 byte, to rank it
+        (0, None, "failed", 0),  # no map file at all
+    ],
+)
+def test_ddrescue_outcomes(tmp_path, monkeypatch, rc, mapfile, status, bad):
+    monkeypatch.setattr(methods, "run_tool", Tools(ddrescue_step(rc, mapfile)))
+    outcome = Ddrescue().run(make_job(tmp_path), out_dir(tmp_path))
+    assert (outcome.status, outcome.bad_bytes) == (status, bad)
+
+
+@pytest.mark.parametrize(
+    ("rc", "image", "log", "status", "bad"),
+    [
+        (0, b"x" * 1024, "1024 bytes copied\n", "complete", 0),
+        (
+            1,
+            b"x" * 1024,
+            "dd: error reading '/dev/sr0'\ndd: error reading '/dev/sr0'\n",
+            "partial",
+            1024,
+        ),
+        (1, b"x" * 1024, "", "partial", 512),  # error exit, no errors counted: one sector
+        (1, b"", "dd: failed to open\n", "failed", 0),
+    ],
+)
+def test_dd_outcomes(tmp_path, monkeypatch, rc, image, log, status, bad):
+    def step(cmd, log_path):
+        write(cmd[2].split("=", 1)[1], image)
+        write(log_path, log)
+        return rc
+
+    monkeypatch.setattr(methods, "run_tool", Tools(step))
+    outcome = DdCopy().run(make_job(tmp_path), out_dir(tmp_path))
+    assert (outcome.status, outcome.bad_bytes) == (status, bad)
+
+
+# ---------------------------------------------------------------- the worker
+
+
+class Scripted(Method):
+    def __init__(self, ident, result):
+        self.id = self.title = ident
+        self.result = result
+        self.ran = False
+
+    def run(self, job, out):
+        self.ran = True
+        if isinstance(self.result, BaseException):
+            raise self.result
+        return self.result
+
+
+@pytest.mark.parametrize("stop", [Cancelled(), DiskGone()])
+def test_cancel_and_disk_gone_stop_the_chain(tmp_path, stop):
+    job = make_job(tmp_path)
+    later = Scripted("later", Outcome("complete"))
+    with pytest.raises(type(stop)):
+        orchestrate(job, [Scripted("first", stop), later])
+    assert not later.ran
+
+
+def test_dev_fail_forces_a_method_to_fail(tmp_path):
+    job = make_job(tmp_path)
+    job.dev_fail = {"first"}
+    best, attempts = orchestrate(
+        job, [Scripted("first", Outcome("complete")), Scripted("ok", Outcome("complete"))]
+    )
+    assert best.method.id == "ok"
+    assert attempts[0].note == "RuntimeError: failure forced for testing"
+
+
+def test_problem_report_keeps_only_small_text_files(tmp_path):
+    job = make_job(tmp_path)
+
+    class LeavesFiles(Method):
+        id, title = "gw", "Greaseweazle"
+
+        def run(self, job, out):
+            write(os.path.join(out, "GAME greaseweazle log.txt"), "No Index")
+            write(os.path.join(out, "GAME.scp"), b"flux")
+            write(os.path.join(out, "huge.log"), b"x" * 2_000_001)
+            return Outcome("failed", note="Command Failed: No Index")
+
+    best, attempts = orchestrate(job, [LeavesFiles()])
+    _, final, _ = finalize(job, best, attempts, datetime.datetime(2026, 12, 3, 14, 22))
+    assert sorted(os.listdir(os.path.join(final, "Logs"))) == ["gw GAME greaseweazle log.txt"]
+
+
+def test_space_needed(tmp_path):
+    assert needed_space(Target(kind="removable", id="x", name="x", size=0)) == 0
+    assert needed_space(Target(kind="removable", id="x", name="x", size=1474560)) == 51_622_016
+    # 700 MB × 2.3 + 50 MB, one byte short from float rounding (harmless).
+    assert needed_space(Target(kind="optical", id="x", name="x", size=700_000_000)) == 1_659_999_999
+
+
+@pytest.fixture
+def worker_env(tmp_path, monkeypatch):
+    """run_job with the disk handling stubbed out; returns (work folder, ejected targets)."""
+    work = tmp_path / "ADI-work"
+    ejected: list[Target] = []
+    monkeypatch.setattr(worker, "make_work_dir", lambda parent: (work.mkdir(), str(work))[1])
+    monkeypatch.setattr(worker.devices, "revalidate", lambda target, allow_virtual: target)
+    monkeypatch.setattr(worker.devices, "prepare", lambda target: None)
+    monkeypatch.setattr(worker.devices, "eject", ejected.append)
+    return work, ejected
+
+
+ARGS = argparse.Namespace(work_parent="", dev_fail="", uid=-1, gid=-1, allow_virtual=False)
+FLOPPY = Target(kind="flux", id="/dev/ttyACM0", name="Floppy (Greaseweazle)", size=0)
+
+
+def test_greaseweazle_hint_when_every_drive_says_no_index(worker_env, monkeypatch):
+    work, ejected = worker_env
+    chain = [Scripted(d, Outcome("failed", note="Command Failed: No Index")) for d in "AB01"]
+    monkeypatch.setattr(worker, "chain_for", lambda target: chain)
+    result = run_job(FLOPPY, FakeLink(), ARGS)
+    assert result["type"] == "done" and result["status"] == "failed"
+    assert result["hint"] == "greaseweazle" and result["name"].startswith("Problem report ")
+    assert sorted(os.listdir(work)) == [result["name"]]  # _attempts, _logs, _tools removed
+    assert ejected == []
+
+
+def test_a_finished_job_leaves_only_its_folder_and_ejects(worker_env, monkeypatch):
+    work, ejected = worker_env
+
+    class Writes(Method):
+        id = title = "ok"
+
+        def run(self, job, out):
+            write(os.path.join(out, job.base + ".img"), b"img")
+            return Outcome("complete")
+
+    monkeypatch.setattr(worker, "chain_for", lambda target: [Writes()])
+    target = Target(kind="removable", id="disk9", name="Floppy disk", label="GAME", size=0)
+    result = run_job(target, FakeLink(), ARGS)
+    assert result["status"] == "complete" and "hint" not in result
+    assert sorted(os.listdir(os.path.join(work, result["name"]))) == [
+        "About this image.txt",
+        "GAME.img",
+    ]
+    assert ejected == [target]
+
+
+def test_cancelling_today_throws_away_everything_read_so_far(worker_env, monkeypatch):
+    work, _ = worker_env
+    chain = [Scripted("partial", Outcome("partial", bad_bytes=512)), Scripted("x", Cancelled())]
+    monkeypatch.setattr(worker, "chain_for", lambda target: chain)
+    with pytest.raises(Cancelled):
+        run_job(FLOPPY, FakeLink(), ARGS)
+    assert not work.exists()
+
+
+def test_not_enough_space_stops_before_reading(worker_env, monkeypatch):
+    work, _ = worker_env
+    monkeypatch.setattr(worker.shutil, "disk_usage", lambda p: SimpleNamespace(free=0))
+    target = Target(kind="removable", id="disk9", name="Floppy disk", size=1474560)
+    with pytest.raises(UserError) as e:
+        run_job(target, FakeLink(), ARGS)
+    assert (e.value.code, e.value.detail) == ("space", "51622016")
+    assert not work.exists()
+
+
+# ---------------------------------------------------------------- the receipt
+
+
+def test_receipt_text(tmp_path):
+    os.makedirs(tmp_path / "Other attempts" / "dd")
+    write(tmp_path / "GAME.img", b"B" * 1024)
+    write(tmp_path / "GAME unreadable sectors.txt", b"sector 2\n")
+    write(tmp_path / "Other attempts" / "dd" / "GAME.img", b"A" * 1024)
+    target = Target(
+        kind="removable",
+        id="disk9",
+        name="Floppy disk",
+        label="GAME",
+        size=1474560,
+        model="TEAC FD-05PUB",
+    )
+    info = {
+        "target": target,
+        "status": "partial",
+        "problem": False,
+        "method": "built-in sector copy",
+        "description": "raw sector image: 2,880 sectors of 512 bytes read from /dev/rdisk9",
+        "bad_bytes": 1024,
+        "started": datetime.datetime(2026, 12, 3, 14, 22, 5),
+        "finished": datetime.datetime(2026, 12, 3, 14, 25, 41),
+        "os": "macOS 27.0 (arm64)",
+        "attempts": [
+            ("built-in sector copy", "partial", "2 unreadable sectors, filled with zeros"),
+            ("dd", "partial", "4 read errors, filled with zeros"),
+        ],
+    }
+    path = write_receipt(str(tmp_path), info)
+    other = os.path.join("Other attempts", "dd", "GAME.img")
+    expected = f"""{APP_NAME} {VERSION}
+
+Disk:          Floppy disk, labelled “GAME”
+Size:          1,474,560 bytes (1.5 MB)
+Drive:         TEAC FD-05PUB (disk9)
+Computer:      macOS 27.0 (arm64)
+Started:       2026-12-03 14:22:05
+Finished:      2026-12-03 14:25:41
+Made with:     built-in sector copy
+Image type:    raw sector image: 2,880 sectors of 512 bytes read from /dev/rdisk9
+Result:        INCOMPLETE. About 1.0 KB could not be read; those parts are filled with zeros.
+
+Methods tried, in order:
+  1. built-in sector copy: partly worked (2 unreadable sectors, filled with zeros)
+  2. dd: partly worked (4 read errors, filled with zeros)
+
+“Other attempts” holds incomplete copies from methods that only partly
+worked. They may have parts the main image is missing.
+
+Files:
+  GAME unreadable sectors.txt
+      9 bytes  CRC32 727d2fca  MD5 05ee84edda559487f2c8ea325a052694
+      SHA-1 ceb55755c7a71ecc044607c113b32ef87f4823c2
+  GAME.img
+      1,024 bytes  CRC32 886f664f  MD5 e9f8000caffbce369d7fee9c07d43509
+      SHA-1 992cab8f523e291ad24dc6e1e548564f902a4efc
+  {other}
+      1,024 bytes  CRC32 b737fb1a  MD5 d47b127bc2de2d687ddc82dac354c415
+      SHA-1 746c3f4d286c531e065e8af76e0ac0868831c6b4
+
+ADI never writes to the disk. Images are read-only copies of every sector,
+so deleted files and unused space are included.
+"""
+    with open(path, "rb") as f:
+        assert f.read() == expected.replace("\n", "\r\n").encode()
