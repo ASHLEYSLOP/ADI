@@ -59,8 +59,10 @@ TRY_AT_LEAST = 15  # a Mac gives each app 10 s to agree to an unmount: slow isn'
 TRY_AT_MOST = 30  # so a Stop is heard within the window's patience (gui.QUIET_WHILE_STOPPING)
 ASK_RETRY = 2  # while the question is open, how often to try again
 
-# What a disk's holder is, by program name: the system's own helpers, which only
-# look, and are taken over without asking. Anything else is a real app.
+# What a disk's holder is, by program name: the system's own helpers, which are
+# taken over without asking, even while they write (Spotlight keeps its index on the
+# disk open for writing). Anything else is a real app, and so is a file manager
+# that's writing (FILE_MANAGERS): that's someone copying files onto the disk.
 HELPERS = {
     # macOS
     "mds": "Spotlight",
@@ -113,7 +115,9 @@ def judge(holder):
     base = os.path.basename(holder.program).lstrip("-")  # ps calls a login shell "-zsh"
     if holder.pid <= 0 or not base or base in NOBODY:
         return Judged("nobody")
-    if base in HELPERS and not holder.writing:
+    if base in HELPERS:
+        if holder.writing and base in FILE_MANAGERS:
+            return Judged("app", HELPERS[base])
         return Judged("helper", HELPERS[base])
     if base in SHELLS:
         terminal = app_name(holder.parent) if ".app/" in holder.parent else ""
@@ -508,6 +512,17 @@ LINUX_HELPERS = {
     "clamonacc": "the virus scanner",
 }
 HELPERS.update(LINUX_HELPERS)
+FILE_MANAGERS = {
+    "nautilus",
+    "nemo",
+    "caja",
+    "thunar",
+    "Thunar",
+    "dolphin",
+    "pcmanfm",
+    "pcmanfm-qt",
+    "kioworker",  # does Dolphin's copying
+}
 
 
 def unescape(path):

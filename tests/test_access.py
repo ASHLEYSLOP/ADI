@@ -86,8 +86,14 @@ def test_nobody_holds_it_when_its_the_system_or_no_one_is_named():
     assert judge(Holder(57, "")).kind == "nobody"
 
 
-def test_a_helper_that_writes_is_an_app():
-    assert judge(Holder(301, "mds_stores", writing=True)).kind == "app"
+def test_a_helper_writing_its_own_files_is_still_a_helper():
+    # Spotlight keeps its index on the disk open for writing.
+    assert judge(Holder(301, "mds_stores", writing=True)) == Judged("helper", "Spotlight")
+
+
+def test_a_file_manager_writing_is_someone_copying_files_onto_the_disk():
+    assert judge(Holder(9, "/usr/bin/nautilus", writing=True)) == Judged("app", "Files")
+    assert judge(Holder(9, "/usr/bin/nautilus")) == Judged("helper", "Files")
 
 
 def test_a_shell_outside_an_app_is_in_a_terminal():
@@ -315,6 +321,15 @@ def test_a_terminal_window_in_the_disk_is_named_terminal(monkeypatch):
     job = Asker(["anyway"])
     take(job, MacDisk(FLOPPY))
     assert job.asked == [("Terminal", "a window's current folder is on it")]
+
+
+def test_spotlight_writing_its_index_is_taken_over_without_asking(monkeypatch):
+    lsof = "p301\ncmds_stores\nf5\nau\nn/Volumes/ADITEST/.Spotlight-V100/Store-V2/x/store.db\n"
+    mds = "/System/Library/Frameworks/CoreServices.framework/Frameworks/Metadata.framework/"
+    Mac(monkeypatch, [(1, SPOTLIGHT)], lsof=lsof, ps={301: f"1 {mds}Versions/A/Support/mds_stores"})
+    job = Asker()
+    got, _ = take(job, MacDisk(FLOPPY))
+    assert job.asked == [] and got.words == "taken from Spotlight after 60 s"
 
 
 # lsof on this Mac with the disk's top folder open only to watch it, as a Finder window

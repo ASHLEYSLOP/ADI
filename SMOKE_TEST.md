@@ -191,6 +191,10 @@ single question.**
 - [ ] **A file open in an app** (TextEdit, Notepad, gedit): ADI should name the app
       (Mac, Linux). Image anyway should work, and the receipt should say "when you
       chose Image anyway".
+- [ ] **What the system's helpers hold** (Mac): put in a card or Zip with lots of
+      files, wait a minute, then run `sudo lsof -F pcan +f -- /Volumes/<its name>`
+      and keep the output. ADI takes over the helpers in it (Spotlight's
+      `mds_stores` writing its index, say) without asking; note any it doesn't know.
 - [ ] **Something writing to the disk** (a big copy onto it): ADI must ask, never take
       it silently. On Linux, Image anyway should read it as it is and say "kept it in
       use".

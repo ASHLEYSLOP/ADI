@@ -126,7 +126,9 @@ in `access.py`:
   macOS checks the disk (an `fsck` process for it) ADI waits.
 - Then what still holds it is sorted (`judge`): nobody, the system or a read error,
   and the system's helpers (Spotlight, Quick Look, file browsers, indexers) are
-  taken over without asking. A real app, or anything writing, gets one question
+  taken over without asking, even while they write their own files (Spotlight's
+  index). A real app, or a file manager that's writing (someone copying files
+  onto the disk), gets one question
   (`Job.ask_busy`, shown by `gui.show_question`): Image anyway, Try again or
   Cancel. The worker tries again every 2 s while it's open, and takes it away
   (`busy_over`) if the app lets go.
