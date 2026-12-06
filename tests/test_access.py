@@ -772,6 +772,17 @@ def test_who_has_the_disk_open_comes_from_proc(tmp_path, monkeypatch):
 
 
 @needs_links
+def test_a_helper_updated_while_it_runs_is_still_a_helper(tmp_path, monkeypatch):
+    # After an upgrade replaces its program, Linux links it as "… (deleted)".
+    linux = Linux(tmp_path, monkeypatch, {DISK: [errno.EBUSY]})
+    linux.process(210, "/usr/libexec/tracker-miner-fs-3 (deleted)", files=[DISK + "/a.jpg"])
+    job = Asker()
+    got, _ = take(job, linux.disk(), LINUX_FLOPPY)
+    assert job.asked == []
+    assert got.words == "switched to read-only after 60 s, because the desktop's search had it open"
+
+
+@needs_links
 def test_linux_helpers_get_the_disk_switched_to_read_only_without_asking(tmp_path, monkeypatch):
     linux = Linux(tmp_path, monkeypatch, {DISK: [errno.EBUSY]})
     linux.process(200, "/usr/bin/nautilus", files=[DISK + "/a.jpg"])

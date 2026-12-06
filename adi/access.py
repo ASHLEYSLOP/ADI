@@ -767,8 +767,10 @@ class LinuxDisk:
         return bool(flags and int(flags[1], 8) & (os.O_WRONLY | os.O_RDWR))
 
     def _program(self, here):
+        """A process's program, from /proc. A program updated while it runs is linked
+        as "/usr/libexec/tracker-miner-fs-3 (deleted)": it's still that program."""
         try:
-            return os.readlink(os.path.join(here, "exe"))
+            return os.readlink(os.path.join(here, "exe")).removesuffix(" (deleted)")
         except OSError:
             try:
                 with open(os.path.join(here, "comm")) as f:
