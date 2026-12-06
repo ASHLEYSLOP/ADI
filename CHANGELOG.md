@@ -18,6 +18,13 @@
 - **40-track 5¼-inch disks**: a box under the button, there while a Greaseweazle is
   plugged in, reads them in an 80-track drive.
 - **SHA-256** is in every file's checksums.
+- **A disk another app is using.** ADI waits quietly for the computer to let go of
+  the disk, takes it over from the system's own helpers (Spotlight, Quick Look,
+  indexers) without asking, and asks only when a real app is using it: Image anyway,
+  Try again or Cancel. Before, a Mac took the disk without a word. Windows now locks
+  the disk while it's read, and Linux switches it to read-only rather than force it.
+  The receipt says how ADI got the disk.
+- ADI won't image the disk it's running from.
 - **Clearer messages** when a failure isn't the disk's fault (Greaseweazle
   firmware, no free space, no permission), when there's no way to read a kind of
   disk, and when the disk in the drive isn't the one you picked. An empty USB floppy
@@ -43,7 +50,7 @@
 
 ### Behind the scenes
 - Every dependency and GitHub Action is pinned to an exact version.
-- From 21 tests to 198, plus formatting, lint and type checks in CI. Each build
+- From 21 tests to 252, plus formatting, lint and type checks in CI. Each build
   checks it can decode a floppy.
 - New: ARCHITECTURE.md (how ADI works) and SMOKE_TEST.md (what to try on real
   drives).

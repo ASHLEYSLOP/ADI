@@ -132,6 +132,78 @@ cylinders 0-39 of a 40-track disk in an 80-track (1.2 MB) drive.
       keeps the last tenth of its bar for going over bad parts again, so on a clean
       disk its estimate runs about 10% long.
 
+## Getting the disk to itself (Q5)
+
+Before reading, ADI asks the system to let go of the disk (adi/access.py). It waits
+quietly (cards 30 s, floppies 60 s, Zip disks 90 s), then takes the disk from the
+system's own helpers without asking, and asks only about a real app: "Image anyway",
+"Try again" or "Cancel". Windows never asks: it locks the disk if it can, and
+otherwise reads it as it is. The receipt's "Disk access:" line says what happened.
+
+None of this has been tried on real drives. Try it on as many of these as you can:
+macOS 14, 15, 26 and 27; Windows 10 22H2 and Windows 11 24H2 and 25H2; Ubuntu 24.04
+(GNOME), Fedora or Kubuntu (KDE), and a Linux with no desktop. For each run, write
+down the "Disk access:" line, whether ADI asked, how long it took to get the disk,
+and the image's SHA-256.
+
+The main target: **20 insert-and-image runs per drive, with no apps open, and not a
+single question.**
+
+- [ ] **No apps open** (20 runs per drive): put the disk in, wait for it to appear,
+      click Make Image. Do it at once, and again after 2, 10 and 60 seconds. ADI
+      should never ask. Write down any "taken from…" lines (Spotlight, Defender,
+      Explorer and thumbnail makers are the usual ones).
+- [ ] **A file browser on the disk**: a Finder, Explorer or Files window open at the
+      disk's top, then in a folder of pictures, then with a preview open and closed.
+      ADI shouldn't ask about Finder browsing, Quick Look, Explorer or Files.
+- [ ] **A terminal in the disk**: `cd` into the disk in Terminal (or a Linux
+      terminal). ADI should ask "Terminal is using this disk (a window's current
+      folder is on it)." Check Try again works after you `cd` away, and that the
+      question goes away by itself within about 2 s if you `cd` away without
+      clicking.
+- [ ] **A file open in an app** (TextEdit, Notepad, gedit): ADI should name the app
+      (Mac, Linux). Image anyway should work, and the receipt should say "when you
+      chose Image anyway".
+- [ ] **Something writing to the disk** (a big copy onto it): ADI must ask, never take
+      it silently. On Linux, Image anyway should read it as it is and say "kept it in
+      use".
+- [ ] **Photo imports and backups**: Photos, Image Capture or Lightroom importing a
+      camera card; OneDrive or Dropbox camera upload; an antivirus; a backup app. Write
+      down what ADI says each one is.
+- [ ] **A slow app** (Mac): an app that takes a while to agree to an unmount. ADI
+      should wait, not ask.
+- [ ] **A disk macOS is checking** (Mac): take a FAT floppy or card out without
+      ejecting, then put it back and click Make Image straight away. The window should
+      say "macOS is checking the disk…" until the check ends. (ADI looks for an
+      `fsck` process for the disk. On macOS 26 and later the check may run inside
+      FSKit instead, which ADI may not see: write down what happens.)
+- [ ] **Not busy at all**: a disk that's already unmounted, a partitioned Zip or card,
+      and a disk with an odd format (Amiga, Atari, unformatted) that never mounts.
+      None should be called busy.
+- [ ] **Read errors** (Mac): a damaged floppy or Zip disk. If macOS can't let go
+      because of read errors, ADI shouldn't ask, and the receipt should say "macOS
+      wouldn't let go, possibly because of read errors; read anyway".
+- [ ] **A disk image on the disk, attached** (`hdiutil attach`, `losetup`,
+      Mount-DiskImage). Write down what ADI says.
+- [ ] **Linux, read-only instead of forced**: with only Files open on the disk, the
+      receipt should say "switched to read-only…", the image should match one made
+      with the disk write-protected, and afterwards the disk should be writable again.
+- [ ] **Linux, a Flatpak app or a service** with the disk open. Write down what ADI
+      says.
+- [ ] **Windows, the lock**: how often the first try fails (expected), how long
+      Explorer holds on in 24H2 and 25H2, and that the receipt says "locked…". With
+      `ADI_DEV_FAIL=rescue` set, the drive-letter copy must still read: it reads
+      through the lock.
+- [ ] **CDs**: on a Mac, an audio CD while Music opens it: redumper should still
+      read it, and the receipt should say "taken… (a disc can't be changed)". On
+      Linux, check redumper and cdrdao read a disc that stayed mounted. On Windows, a
+      disc is never locked.
+- [ ] **Write-protected disks** stay mounted: "read while mounted read-only".
+- [ ] **Unplug the drive** while ADI is waiting, and while the question is open. ADI
+      should end cleanly, with no hang.
+- [ ] **ADI on the disk**: copy ADI onto a card, run it from there, and pick that
+      card. ADI should say it's running from that disk.
+
 ## Picking the disk
 
 - [ ] Pick a disk, then swap it for another of the same kind before clicking Make

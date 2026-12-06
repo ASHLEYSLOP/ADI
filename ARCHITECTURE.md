@@ -23,7 +23,8 @@ The built app is one program. Run again with a first argument, it plays another 
 | `gui.py` | The window: one button and a line of plain words. Finds disks, starts the worker, shows its progress, and moves the finished folder into Downloads. |
 | `elevate.py` | Starts the worker with admin rights: the Mac password dialog (osascript), the Windows "Do you want to allow…" prompt (UAC), or Linux's pkexec. |
 | `worker.py` | Runs a job: checks the disk, tries the methods, builds the folder, ejects the disk. |
-| `devices.py` | Finds disks (only removable ones, never a computer's own disk or an external hard drive), unmounts them before reading, ejects them after. |
+| `devices.py` | Finds disks (only removable ones, never a computer's own disk or an external hard drive), and ejects them after. |
+| `access.py` | Gets the disk to ADI alone before reading it, without a false "busy": waits, sorts what holds it, asks only about real apps. |
 | `methods.py` | The ways to read a disk, and the order they're tried in. |
 | `rescue.py` | ADI's own copier: a fast pass in big chunks, then the failed chunks one sector at a time, then a few more tries at each sector still unread. |
 | `rawdev.py`, `winapi.py` | Opening a whole drive for raw, read-only reading; the Windows calls, written with ctypes. |
@@ -46,7 +47,8 @@ The built app is one program. Run again with a first argument, it plays another 
    lines, and the window can say "cancel".
 4. **The worker checks the disk** in the drive is still the one picked
    (`devices.revalidate`), makes a private work folder `ADI-xxxx`
-   (`worker.make_work_dir`) and unmounts the disk (`devices.prepare`).
+   (`worker.make_work_dir`) and gets the disk to itself (`devices.prepare`, which
+   is `access.get`): see "Getting the disk" below.
 5. **It tries the methods** in order (`worker.orchestrate`), each in its own folder
    under `_attempts`, and stops at the first complete copy. A method that copies
    only a CD's data track is skipped once there's a copy with every track.
@@ -97,6 +99,52 @@ If anything was read, it's kept (`worker.run_job`):
   If even that fails, the window is told where the work folder is.
 
 The receipt then says why it ended and what's missing.
+
+## Getting the disk
+
+Another program using the disk could change it while it's read, so ADI asks the
+system to let go of it first. ADI only reads, so taking a disk over can't harm the
+disk, but it can lose what another app was saving to it. Ashley's design (audit Q5),
+in `access.py`:
+
+- A disk that can't be written (a CD or DVD, a write-protected disk) is read where
+  it is. On a Mac a disc is let go of or taken at once, because redumper needs it to
+  itself there; on Linux it's unmounted once if it can be, as before.
+- Otherwise the system is asked again and again, quietly, for 30 s (cards), 60 s
+  (floppies) or 90 s (Zip disks), with "Waiting for … to let go of the disk…" in the
+  window. On a Mac each try may take 15-30 s (an app gets 10 s to agree), and while
+  macOS checks the disk (an `fsck` process for it) ADI waits.
+- Then what still holds it is sorted (`judge`): nobody, the system or a read error,
+  and the system's helpers (Spotlight, Quick Look, file browsers, indexers) are
+  taken over without asking. A real app, or anything writing, gets one question
+  (`Job.ask_busy`, shown by `gui.show_question`): Image anyway, Try again or
+  Cancel. The worker tries again every 2 s while it's open, and takes it away
+  (`busy_over`) if the app lets go.
+- "Busy" never stops ADI. The receipt's "Disk access:" line says what happened, and
+  `Access.finish` puts things back afterwards.
+
+Each system does it its own way:
+
+- **Mac** (`MacDisk`): `diskutil unmountDisk`, read for "dissented by PID n (path)"
+  and the parent (a shell's terminal app). "Already unmounted" counts as done.
+  Taking over is `diskutil unmountDisk force`. The disk is mounted again afterwards
+  only if ADI unmounted it and it's still in.
+- **Windows** (`WinDisk`): a lock on the volume (`winapi.VolumeLock`), tried every
+  0.1 s and held until the image is made. Windows refuses the first try on purpose.
+  Naming what has a disk open needs a deeper lookup, so Windows never asks: if the
+  lock doesn't come, the disk is read as it is. A locked volume can't be opened again
+  even by ADI, so the drive-letter copy reads through a copy of the lock's handle
+  (`winapi.copy_of_lock`).
+- **Linux** (`LinuxDisk`): every mount of the disk and its partitions (from
+  `/proc/self/mountinfo`), unmounted with `umount2`, never lazily. What holds it
+  comes from `/proc`. Taking over means switching it to read-only, which works while
+  only readers have it open, and is undone afterwards.
+
+ADI won't image the disk it's running from (`access.runs_from`).
+
+Not done yet: stopping the system mounting disks in the picked drive at all, which
+would also stop macOS checking (and so writing to) a FAT disk before ADI sees it.
+That needs new native code, and is a separate change.
 
 ## CDs with more than a data track
 
