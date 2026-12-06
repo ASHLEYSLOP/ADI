@@ -78,6 +78,25 @@ class Link:
             pass
 
 
+ESTIMATE_AFTER = 30  # seconds of reading before guessing how long is left
+
+
+def time_left_words(seconds):
+    """About how long is left, in words. The longer it is, the rounder, so it doesn't
+    keep changing: to the minute under 10 minutes, then to 5, then to 10."""
+    minutes = seconds / 60
+    if minutes < 1:
+        return "less than a minute left"
+    step = 1 if minutes < 10 else 5 if minutes < 60 else 10
+    hours, mins = divmod(max(1, step * round(minutes / step)), 60)
+    said = []
+    if hours:
+        said.append("1 hour" if hours == 1 else f"{hours} hours")
+    if mins:
+        said.append("1 minute" if mins == 1 else f"{mins} minutes")
+    return f"about {' '.join(said)} left"
+
+
 class Job:
     """What a method needs while it runs: the disk, the folders, and the progress line."""
 
@@ -89,6 +108,8 @@ class Job:
         self.logs = os.path.join(work, "_logs")
         os.makedirs(self.logs, exist_ok=True)
         self._last = (None, 0.0)
+        # For the time left: which attempt, when and how far along it began, how far now.
+        self._pace: tuple[int | None, float, float, float] = (None, 0.0, 0.0, 0.0)
         self._system_layout: disc.Layout | None | bool = False  # False: not asked yet
 
     def beyond_data_track(self):
@@ -121,10 +142,30 @@ class Job:
 
     def progress(self, fraction=None, stubborn=False):
         text = "Reading your disk" if self.attempt == 0 else "Trying another way to read your disk"
-        text += f"… {int(fraction * 100)}%" if fraction is not None else "…"
+        if fraction is None:
+            text += "…"
+        else:
+            text += f"… {int(fraction * 100)}%"
+            left = self._time_left(fraction)
+            if left is not None and not stubborn:  # hard-to-read parts make any guess wrong
+                text += f", {time_left_words(left)}"
         if stubborn:
             text += "\nSome parts are hard to read, so this may take a while."
         self.send_status(text, fraction)
+
+    def _time_left(self, fraction):
+        """Seconds this read has left at the pace it's kept so far, or None if it's too
+        soon to tell. A new attempt, or a new pass of one (going back), starts over."""
+        now = time.monotonic()
+        attempt, began, start, last = self._pace
+        if attempt != self.attempt or fraction < last:
+            self._pace = (self.attempt, now, fraction, fraction)
+            return None
+        self._pace = (attempt, began, start, fraction)
+        done, took = fraction - start, now - began
+        if took < ESTIMATE_AFTER or done < 0.01 or fraction >= 1:
+            return None
+        return took / done * (1 - fraction)
 
     def send_status(self, text, fraction=None):
         now = time.monotonic()

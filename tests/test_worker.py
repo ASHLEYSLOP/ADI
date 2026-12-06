@@ -2,10 +2,13 @@ import hashlib
 import os
 import threading
 
+import pytest
+
+from adi import worker
 from adi.common import Target, safe_name
 from adi.methods import Method, Outcome
 from adi.receipt import RECEIPT_NAME
-from adi.worker import Job, finalize, orchestrate
+from adi.worker import Job, finalize, orchestrate, time_left_words
 
 
 class FakeLink:
@@ -126,3 +129,57 @@ def test_safe_names():
 def test_target_round_trip():
     t = Target(kind="optical", id="E:", name="CD or DVD", label="MYST", extra={"devnum": 0})
     assert Target.decode(t.encode()) == t
+
+
+@pytest.mark.parametrize(
+    ("seconds", "words"),
+    [
+        (20, "less than a minute left"),
+        (65, "about 1 minute left"),
+        (8 * 60 + 20, "about 8 minutes left"),
+        (23 * 60, "about 25 minutes left"),
+        (58 * 60, "about 1 hour left"),
+        (84 * 60, "about 1 hour 20 minutes left"),
+        (127 * 60, "about 2 hours 10 minutes left"),
+    ],
+)
+def test_time_left_in_words(seconds, words):
+    assert time_left_words(seconds) == words
+
+
+def said(job, monkeypatch, *reports):
+    """What the window would show for each (seconds, fraction, stubborn) report."""
+    texts = []
+    for seconds, fraction, stubborn in reports:
+        monkeypatch.setattr(worker.time, "monotonic", lambda s=seconds: 1000.0 + s)
+        job.progress(fraction, stubborn=stubborn)
+        texts.append(job.link.sent[-1]["text"])
+    return texts
+
+
+def test_it_says_how_long_a_read_has_left_once_it_can_tell(tmp_path, monkeypatch):
+    job = job_for(tmp_path)
+    assert said(job, monkeypatch, (0, 0.10, False), (10, 0.12, False), (60, 0.20, False)) == [
+        "Reading your disk… 10%",
+        "Reading your disk… 12%",  # too soon to tell
+        "Reading your disk… 20%, about 8 minutes left",  # 10% a minute, 80% to go
+    ]
+
+
+def test_no_guess_while_parts_are_hard_to_read(tmp_path, monkeypatch):
+    job = job_for(tmp_path)
+    assert said(job, monkeypatch, (0, 0.10, False), (60, 0.20, True))[-1] == (
+        "Reading your disk… 20%\nSome parts are hard to read, so this may take a while."
+    )
+
+
+def test_the_guess_starts_over_for_another_attempt_or_pass(tmp_path, monkeypatch):
+    job = job_for(tmp_path)
+    said(job, monkeypatch, (0, 0.10, False), (60, 0.20, False))
+    job.attempt = 1
+    assert said(job, monkeypatch, (70, 0.50, False), (90, 0.60, False))[-1] == (
+        "Trying another way to read your disk… 60%"
+    )
+    assert said(job, monkeypatch, (130, 0.70, False), (140, 0.05, False))[-1] == (
+        "Trying another way to read your disk… 5%"
+    )
