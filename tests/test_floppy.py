@@ -31,6 +31,11 @@ def test_it_finds_the_format_and_counts_what_decodes(tmp_path, fmt):
     assert check(scp) == Decoded(fmt, expected, sectors(fmt))
 
 
+def test_a_40_track_disk_read_as_one_is_a_360_kb_disk_not_a_720_kb_one(tmp_path):
+    scp = make_test_disk(tmp_path / "Disk.scp", "ibm.360", [0, 20])
+    assert check(scp) == Decoded("ibm.360", 36, 720)
+
+
 def test_a_1_44_mb_disk_isnt_taken_for_a_dmf_one(tmp_path):
     scp = make_test_disk(tmp_path / "Disk.scp", "ibm.1440", [0, 79])
     assert check(scp) == Decoded("ibm.1440", 72, 2880)

@@ -16,9 +16,12 @@ from typing import NamedTuple
 
 log = logging.getLogger(__name__)
 
-# The formats tried (Greaseweazle's names), and what the receipt calls them. Each is
-# read with the 80 tracks a 3.5" or 5.25" high-density drive has.
+# The formats tried (Greaseweazle's names), and what the receipt calls them. A
+# 40-track disk is saved as cylinders 0-39 (see GreaseweazleRead.FORTY_TRACK), so
+# for those cylinders 40-79 are missing: that's what tells a 360 KB disk from a 720 KB
+# one, which is laid out the same way on each track.
 FORMATS = {
+    "ibm.360": "a 360 KB PC-style disk",
     "ibm.1440": "a 1.44 MB PC-style disk",
     "ibm.720": "a 720 KB PC-style disk",
     "ibm.1200": "a 1.2 MB PC-style disk",
