@@ -3,9 +3,11 @@
 ## Not released yet
 
 ### What you'll notice
-- **What was read is kept.** If you stop ADI, close its window, take the disk out,
-  or something goes wrong partway, everything it had read is saved in a folder whose
-  name ends in CANCELLED. Its receipt says what's missing.
+- **A Stop button**, small, under the progress bar.
+- **What was read is kept.** If you click Stop, close the window, take the disk
+  out, or something goes wrong partway, everything ADI had read is saved in a folder
+  whose name ends in CANCELLED. Its receipt says what's missing. That includes a
+  Greaseweazle read on Windows.
 - **CDs with music tracks.** A copy of only a CD's data track is no longer called
   complete when the disc also has audio tracks, more tracks or more sessions. The
   copy with every track is kept as the main image, and the receipt says what the
@@ -13,6 +15,8 @@
 - **Time left.** The progress line says about how long the read has left.
 - **Floppies through a Greaseweazle** are checked afterwards: the receipt says how
   many sectors decode, for the usual PC, Amiga and Mac formats.
+- **40-track 5¼-inch disks**: a box under the button, there while a Greaseweazle is
+  plugged in, reads them in an 80-track drive.
 - **SHA-256** is in every file's checksums.
 - **Clearer messages** when a failure isn't the disk's fault (Greaseweazle
   firmware, no free space, no permission), when there's no way to read a kind of
@@ -39,7 +43,7 @@
 
 ### Behind the scenes
 - Every dependency and GitHub Action is pinned to an exact version.
-- From 21 tests to 182, plus formatting, lint and type checks in CI. Each build
+- From 21 tests to 198, plus formatting, lint and type checks in CI. Each build
   checks it can decode a floppy.
 - New: ARCHITECTURE.md (how ADI works) and SMOKE_TEST.md (what to try on real
   drives).
