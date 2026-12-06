@@ -35,6 +35,7 @@ from adi.common import (
     CARD,
     FLOPPY,
     IS_MAC,
+    IS_WIN,
     JAZ,
     SUPERDISK,
     ZIP,
@@ -310,6 +311,81 @@ def take_mac_disc(target):
     return Access("macOS wouldn't let go, so it was read while in use", disk)
 
 
+# ---------------------------------------------------------------- Windows
+
+WIN_BUSY = {5, 32}  # access denied, sharing violation: something has the disk open
+WIN_NOT_READY = 21  # spinning up, or no disk: not busy, so keep trying
+
+
+def win_answer(error):
+    """What a try at locking the volume (winapi.VolumeLock) said, as an Answer."""
+    if error == 0:
+        return Answer(free=True)
+    if error in WIN_BUSY or error == WIN_NOT_READY:
+        return Answer()
+    return Answer(give_up=True)  # e.g. 87: the lock was asked for wrongly (ADI's mistake)
+
+
+class WinDisk:
+    """Windows' part: a lock on the disk's volume (E:), tried every 0.1 s, held while
+    it's read and let go of afterwards. Windows can't yet name what has a disk open,
+    so it never asks: if the lock doesn't come, the disk is read as it is."""
+
+    system = "Windows"
+    checking_words = ""
+    retry = 0.1
+    retry_after_check = 0.0
+    can_ask = False
+
+    def __init__(self, target, lock=None):
+        self.letter = target.id
+        if lock is None and IS_WIN:
+            from adi import winapi
+
+            lock = winapi.VolumeLock(target.id)
+        self.lock = lock
+        self.error = 0
+
+    def read_only(self):
+        if not IS_WIN:
+            return False
+        from adi import winapi
+
+        return not winapi.is_writable(self.letter)
+
+    def as_is(self):
+        return "read while mounted read-only (the disk can't be written)"
+
+    def checking(self):
+        return False
+
+    def let_go(self, timeout):
+        self.error = self.lock.try_lock()
+        if self.error not in (0, *WIN_BUSY):
+            log.info("locking %s: Windows error %s", self.letter, self.error)
+        return win_answer(self.error)
+
+    def let_go_words(self, took):
+        locked = "locked, so nothing else could use it while it was read"
+        return locked if took < 5 else f"{locked} (after {seconds(took)})"
+
+    def holders(self):
+        return []
+
+    def take(self, judged, took, chosen=False):
+        if self.error in WIN_BUSY or self.error == WIN_NOT_READY:
+            log.warning("Windows didn't let ADI lock %s in %s", self.letter, seconds(took))
+            return (
+                "Windows kept it in use, so it was read while mounted; something may "
+                "have changed it during the read"
+            )
+        log.error("couldn't lock %s: Windows error %s (ADI's mistake)", self.letter, self.error)
+        return f"couldn't be locked (Windows error {self.error}), so it was read while mounted"
+
+    def finish(self, ejected):
+        self.lock.release()
+
+
 def get(target, job):
     """Gets the disk to ADI on this system (see the top of this file): an Access, or
     None where there's nothing to do."""
@@ -319,4 +395,8 @@ def get(target, job):
         if target.kind == "optical":
             return take_mac_disc(target)
         return take_disk(job, MacDisk(target), budget_for(target))
+    if IS_WIN:
+        if target.kind == "optical":  # read where it is, as redumper and the copier expect
+            return Access("read while mounted (a disc can't be changed)")
+        return take_disk(job, WinDisk(target), budget_for(target))
     return None

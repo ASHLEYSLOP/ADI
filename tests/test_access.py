@@ -325,3 +325,56 @@ def test_stop_is_heard_while_asking(tmp_path, monkeypatch):
     job = Job(FLOPPY, link, str(tmp_path), "GAME")
     with pytest.raises(Cancelled):
         job.ask_busy("Terminal", "", lambda: False)
+
+
+# ---------------------------------------------------------------- Windows, replayed
+
+
+class Lock:
+    """Replays a volume lock's answers (Windows errors, 0 once locked), the last forever."""
+
+    def __init__(self, errors):
+        self.errors, self.tries, self.released = list(errors), 0, False
+
+    def try_lock(self):
+        self.tries += 1
+        return self.errors.pop(0) if len(self.errors) > 1 else self.errors[0]
+
+    def release(self):
+        self.released = True
+
+
+def take_win(errors, target=CARD):
+    lock = Lock(errors)
+    disk = access.WinDisk(target, lock)
+    disk.read_only = lambda: False  # type: ignore[method-assign]
+    job = Asker()
+    got, clock = take(job, disk, target)
+    return got, clock, lock, job
+
+
+def test_windows_refuses_the_first_lock_on_purpose():
+    got, clock, lock, _ = take_win([5, 0])
+    assert got.words == "locked, so nothing else could use it while it was read"
+    assert lock.tries == 2 and clock.now == pytest.approx(0.1)
+    got.finish(ejected=False)
+    assert lock.released
+
+
+def test_a_disk_that_isnt_ready_yet_is_waited_for():
+    got, clock, _, _ = take_win([21] * 80 + [0])
+    assert got.words.endswith("(after 8 s)")
+
+
+def test_windows_never_asks_and_reads_anyway_if_the_lock_never_comes():
+    got, clock, lock, job = take_win([5])
+    assert got.words.startswith("Windows kept it in use, so it was read while mounted")
+    assert job.asked == [] and clock.now == pytest.approx(30)
+    assert job.statuses() == ["Waiting for Windows to let go of the disk…"]
+
+
+def test_a_lock_asked_for_wrongly_isnt_busy():
+    # Error 87: the handle lacks the access a lock needs. ADI's mistake: don't wait.
+    got, clock, lock, _ = take_win([87])
+    assert got.words == "couldn't be locked (Windows error 87), so it was read while mounted"
+    assert lock.tries == 1 and clock.now == 0
