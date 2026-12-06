@@ -41,6 +41,11 @@ DEV_FAIL = os.environ.get("ADI_DEV_FAIL", "")
 
 log = logging.getLogger(__name__)
 
+# After Stop, the worker stops its tool (up to about 10 s), then saves what was read,
+# reporting as it goes. If it says nothing for this long, it's stuck: closing the
+# window gives up on it.
+QUIET_WHILE_STOPPING = 60
+
 TEXT = {
     "ready": "Put your disk in the drive, then click Make Image.",
     "looking": "Looking for your disk…",
@@ -354,7 +359,8 @@ class App:
         self.pending = []
         self.result_path = None
         self.placing = False  # moving a result into Downloads
-        self.closing = False  # close once that's done
+        self.closing = False  # close once the job and that are done
+        self.heard = time.monotonic()  # when the worker last said anything
         root.after(100, self.poll)
         if os.environ.get("ADI_DEV_AUTOCLICK") == "1":  # testing: press the button once
             root.after(1500, lambda: self.button.event_generate("<ButtonRelease-1>", x=20, y=20))
@@ -405,6 +411,8 @@ class App:
 
     def idle(self, text):
         self.set_busy(False, text)
+        if self.closing and not self.placing:  # the person closed the window meanwhile
+            self._quit()
 
     def show_link(self, path):
         self.result_path = path
@@ -573,6 +581,7 @@ class App:
             return
         if msg.get("gen") != self.job_gen or self.job_done:
             return
+        self.heard = time.monotonic()
         if kind == "connected":
             self.say("Getting the disk ready…")
         elif kind == "status":
@@ -652,14 +661,12 @@ class App:
                 "that folder gets cleared out."
             )
         else:
+            self.show_link(msg["dest"])
             self.idle(
                 result_text(
                     msg["status"], msg["hint"], msg["dest"], msg["in_home"], msg.get("stopped")
                 )
             )
-            self.show_link(msg["dest"])
-        if self.closing:
-            self._quit()
 
     def on_close(self):
         if self.placing:  # stopping a copy halfway would only leave a mess
@@ -667,14 +674,27 @@ class App:
             self.say("Finishing up… I'll close as soon as your image is in place.")
             return
         if self.busy and not self.job_done and self.launch:
+            # Like Stop: what's been read is kept, so wait for it to be saved first.
             if not messagebox.askyesno(
-                APP_NAME, "The disk isn't finished yet. Stop and close?", icon="warning"
+                APP_NAME,
+                "The disk isn't finished yet. Stop, keep what I've read so far, and close?",
+                icon="warning",
             ):
                 return
             self.channel.send({"type": "cancel"})
-            self.say("Stopping…")
-            self.root.after(3000, self._quit)
+            self.closing = True
+            self.say("Stopping… I'll close once what I've read is saved.")
+            self.heard = time.monotonic()
+            self.root.after(5000, self.close_if_stuck)
             return
+        self._quit()
+
+    def close_if_stuck(self):
+        """While stopping to close: closes anyway if the worker has gone quiet."""
+        if self.placing or time.monotonic() - self.heard < QUIET_WHILE_STOPPING:
+            self.root.after(5000, self.close_if_stuck)
+            return
+        log.error("the worker said nothing for %s s after Stop, so closing", QUIET_WHILE_STOPPING)
         self._quit()
 
     def _quit(self):

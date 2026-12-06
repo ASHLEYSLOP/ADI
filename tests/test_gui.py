@@ -6,7 +6,9 @@ import queue
 import shutil
 import threading
 import time
+import tkinter as tk
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
@@ -37,14 +39,16 @@ class Window(gui.App):
         self.q = queue.Queue()
         self.said: list[str] = []
         self.shown: list[str] = []
+        self.sent: list[dict] = []  # to the worker
         self.busy, self.pending = False, []
         self.job_gen, self.job_done = 1, False
         self.placing = self.closing = self.quit = False
+        self.heard = time.monotonic()
+        self.channel = cast(gui.Channel, SimpleNamespace(send=self.sent.append))
+        self.launch = None
+        self.root = cast(tk.Tk, SimpleNamespace(after=lambda ms, *call: None))
 
     def say(self, text):
-        self.said.append(text)
-
-    def idle(self, text):
         self.said.append(text)
 
     def show_link(self, path):
@@ -54,7 +58,9 @@ class Window(gui.App):
         pass
 
     def set_busy(self, busy, text=None):
-        pass
+        self.busy = busy
+        if text:
+            self.say(text)
 
     def hide_link(self):
         pass
@@ -167,7 +173,7 @@ def test_a_failed_disk_scan_is_logged(caplog, monkeypatch):
     window.on_click()
     window.handle(window.q.get(timeout=3))
     assert "diskutil went away" in caplog.text
-    assert window.said == [gui.TEXT["crash"]]  # not "I can't find a disk"
+    assert window.said[-1] == gui.TEXT["crash"]  # not "I can't find a disk"
 
 
 def test_moving_the_result_doesnt_freeze_the_window(homes, monkeypatch):
@@ -288,3 +294,45 @@ def test_when_nothing_could_be_moved_the_window_says_where_it_all_is():
     window = Window()
     window.handle({"type": "error", "code": "kept", "detail": "/private/tmp/ADI-x1", "gen": 1})
     assert "Everything I'd read is in /private/tmp/ADI-x1." in window.said[-1]
+
+
+def reading(monkeypatch, close=True):
+    """A window partway through reading a disk, whose person then closes it."""
+    window = Window()
+    window.busy, window.launch = True, object()
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *a, **k: close)
+    window.on_close()
+    return window
+
+
+def test_closing_while_reading_stops_and_keeps_what_was_read(homes, monkeypatch):
+    temp, downloads = homes
+    window = reading(monkeypatch)
+    assert window.sent == [{"type": "cancel"}] and not window.quit
+    assert window.said[-1] == "Stopping… I'll close once what I've read is saved."
+    path = result_folder(temp, "GAME 2026-12-03 14-22 CANCELLED")
+    done = {"type": "done", "gen": 1, "status": "partial", "stopped": "cancelled"}
+    window.handle({**done, "path": path, "name": os.path.basename(path)})
+    window.settle()
+    assert os.listdir(downloads) == ["GAME 2026-12-03 14-22 CANCELLED"] and window.quit
+
+
+def test_closing_while_reading_closes_once_stopped_when_nothing_was_read(monkeypatch):
+    window = reading(monkeypatch)
+    window.handle({"type": "cancelled", "gen": 1})
+    assert window.quit
+
+
+def test_changing_your_mind_about_closing_carries_on(monkeypatch):
+    window = reading(monkeypatch, close=False)
+    assert window.sent == [] and not window.closing and not window.quit
+
+
+def test_closing_gives_up_on_a_worker_that_has_gone_quiet(monkeypatch):
+    window = reading(monkeypatch)
+    window.heard -= gui.QUIET_WHILE_STOPPING - 1
+    window.close_if_stuck()
+    assert not window.quit  # still within the time it may take
+    window.heard -= 2
+    window.close_if_stuck()
+    assert window.quit
