@@ -102,10 +102,13 @@ def test_a_shell_outside_an_app_is_in_a_terminal():
 class Mac:
     """Replays diskutil's answers to MacDisk, one per unmount, the last one forever."""
 
-    def __init__(self, monkeypatch, answers, force=(0, FORCED), checking=(), writable=True):
+    def __init__(
+        self, monkeypatch, answers, force=(0, FORCED), checking=(), writable=True, lsof="", ps=None
+    ):
         self.answers, self.force, self.checking = list(answers), force, list(checking)
         self.ran: list[list[str]] = []
-        self.writable = writable
+        self.writable, self.lsof = writable, lsof
+        self.ps = {4242: "1 /Applications/Backup.app/Contents/MacOS/Backup", **(ps or {})}
         monkeypatch.setattr(access, "run_quiet", self.run)
 
     def run(self, cmd, timeout=60):
@@ -120,7 +123,11 @@ class Mac:
         if cmd[:2] == ["diskutil", "unmountDisk"]:
             return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
         if cmd[:2] == ["ps", "-o"]:
-            return 0, "/Applications/Backup.app/Contents/MacOS/Backup\n"
+            return 0, self.ps.get(int(cmd[-1]), "")
+        if cmd == ["mount"]:
+            return 0, MOUNT if self.lsof else ""
+        if cmd[0] == "lsof":
+            return 0, self.lsof
         return 0, ""
 
     def unmounts(self):
@@ -257,6 +264,37 @@ def test_an_app_that_says_no_its_own_way_is_named(monkeypatch):
     job = Asker(["anyway"])
     take(job, MacDisk(FLOPPY))
     assert job.asked == [("Backup", "")]
+
+
+# lsof -F pcan +f -- /Volumes/ADITEST, with a process whose current folder was on the
+# disk (80495) and a shell writing a file on it (80496), on this Mac.
+LSOF = (
+    "p80495\ncsleep\nfcwd\na \nn/Volumes/ADITEST\np80496\ncbash\nf3\naw\nn/Volumes/ADITEST/w.txt\n"
+)
+PS = {80495: "80490 /bin/sleep", 80496: "80490 /bin/bash", 80490: "1 /bin/bash"}
+
+
+def test_lsof_lists_everything_with_the_disk_open():
+    assert access.lsof_holders(LSOF) == [
+        Holder(80495, "sleep"),
+        Holder(80496, "bash", writing=True),
+    ]
+
+
+def test_an_app_hiding_behind_spotlight_is_still_asked_about(monkeypatch):
+    # diskutil names only the first holder it finds.
+    Mac(monkeypatch, [(1, SPOTLIGHT)], lsof=LSOF, ps=PS)
+    job = Asker(["anyway"])
+    take(job, MacDisk(FLOPPY))
+    assert job.asked == [("sleep", "")]
+
+
+def test_an_app_is_found_even_when_diskutil_names_no_one(monkeypatch):
+    Mac(monkeypatch, [(-1, TIMED_OUT)], lsof=LSOF, ps=PS)
+    job = Asker(["cancel"])
+    with pytest.raises(Cancelled):
+        take(job, MacDisk(FLOPPY))
+    assert job.asked == [("sleep", "")]
 
 
 def test_a_disk_being_checked_is_waited_for(monkeypatch):

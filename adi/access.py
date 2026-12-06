@@ -117,7 +117,8 @@ def judge(holder):
         return Judged("helper", HELPERS[base])
     if base in SHELLS:
         terminal = app_name(holder.parent) if ".app/" in holder.parent else ""
-        return Judged("app", terminal or "Terminal", "a window's current folder is on it")
+        why = "" if holder.writing else "a window's current folder is on it"
+        return Judged("app", terminal or "Terminal", why)
     return Judged("app", app_name(holder.program))
 
 
@@ -184,13 +185,22 @@ def take_disk(job, disk, budget, clock=time.monotonic, sleep=time.sleep):
             break
         job.send_status(f"Waiting for {disk.system} to let go of the disk…")
         sleep(disk.retry)
-    holders = answer.holders or disk.holders()
+    holders = everyone(disk, answer)
     judged = [judge(h) for h in holders]
     log.info("after %s the disk is still held by %s: %s", seconds(clock() - began), holders, judged)
     apps = [j for j in judged if j.kind == "app"]
     if apps and disk.can_ask:
         return ask(job, disk, apps[0], judged, began, clock)
     return Access(disk.take(judged, clock() - began), disk)
+
+
+def everyone(disk, answer):
+    """What holds the disk: what the system named, and what the system's part finds
+    (a Mac names only one, so an app could hide behind Spotlight)."""
+    found = {h.pid: h for h in disk.holders()}
+    for h in answer.holders:
+        found.setdefault(h.pid, h)
+    return list(found.values())
 
 
 def ask(job, disk, app, judged, began, clock):
@@ -208,7 +218,7 @@ def ask(job, disk, app, judged, began, clock):
         answer = disk.let_go(TRY_AT_LEAST)  # "retry"
         if answer.free:
             return Access(disk.let_go_words(clock() - began), disk)
-        judged = [judge(h) for h in answer.holders or disk.holders()] or judged
+        judged = [judge(h) for h in everyone(disk, answer)] or judged
         apps = [j for j in judged if j.kind == "app"]
         if not apps:  # only the system's helpers now
             return Access(disk.take(judged, clock() - began), disk)
@@ -232,6 +242,20 @@ def mac_answer(code, output):
     if not who:
         return Answer()
     return Answer(holders=[Holder(int(who[1]), who[2] or "", parent[1] if parent else "")])
+
+
+def lsof_holders(output):
+    """The processes in `lsof -F pcan` output, and whether each writes to the disk."""
+    found: dict[int, Holder] = {}
+    holder = None
+    for line in output.splitlines():
+        if line.startswith("p") and line[1:].isdigit():
+            holder = found.setdefault(int(line[1:]), Holder(int(line[1:]), ""))
+        elif line.startswith("c") and holder and not holder.program:
+            holder.program = line[1:]
+        elif line.startswith("a") and holder and line[1:].strip() in ("w", "u"):
+            holder.writing = True
+    return [h for pid, h in found.items() if pid != os.getpid()]
 
 
 class MacDisk:
@@ -272,7 +296,7 @@ class MacDisk:
         answer = mac_answer(code, out)
         for h in answer.holders:
             if h.pid > 0 and not h.program:  # an app that said no its own way
-                h.program = run_quiet(["ps", "-o", "comm=", "-p", str(h.pid)])[1].strip()
+                h.program, h.parent = self._program(h.pid)
         self.unmounted = self.unmounted or answer.free
         return answer
 
@@ -280,7 +304,27 @@ class MacDisk:
         return "let go normally" if took < 5 else f"let go after {seconds(took)}"
 
     def holders(self):
-        return []  # diskutil names the one that said no, if any
+        """Everything with a file or folder on the disk open, from lsof, which as root
+        sees every process. diskutil names only the first it finds."""
+        code, out = run_quiet(["mount"], timeout=10)
+        found = []
+        for place in mac_mounts(self.id, out) if code == 0 else []:
+            code, out = run_quiet(["lsof", "-F", "pcan", "+f", "--", place], timeout=30)
+            found += lsof_holders(out)
+        for h in found:
+            h.program, h.parent = self._program(h.pid)
+        return found
+
+    def _program(self, pid):
+        """A process's program and its parent's, from ps: ("", "") if it's gone."""
+
+        def ps(pid):
+            out = run_quiet(["ps", "-o", "ppid=,comm=", "-p", str(pid)])[1].strip()
+            ppid, _, program = out.partition(" ")
+            return (int(ppid), program.strip()) if ppid.isdigit() else (0, "")
+
+        ppid, program = ps(pid)
+        return program, ps(ppid)[1] if ppid > 1 else ""
 
     def force(self):
         code, out = run_quiet(["diskutil", "unmountDisk", "force", self.id], timeout=60)
