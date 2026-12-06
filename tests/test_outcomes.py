@@ -260,7 +260,7 @@ def test_redumper_split_that_never_makes_an_image_is_failed(tmp_path, monkeypatc
     assert outcome.note == "redumper exited with code 1"
 
 
-# ---------------------------------------------------------------- ADI's own copier
+# ---------------------------------------------------------------- ADI's copier
 
 
 def run_rescue(tmp_path, monkeypatch, dev):
@@ -648,14 +648,14 @@ def test_receipt_text(tmp_path):
         "target": target,
         "status": "partial",
         "problem": False,
-        "method": "built-in sector copy",
+        "method": "ADI's copier",
         "description": "raw sector image: 2,880 sectors of 512 bytes read from /dev/rdisk9",
         "bad_bytes": 1024,
         "started": datetime.datetime(2026, 12, 3, 14, 22, 5),
         "finished": datetime.datetime(2026, 12, 3, 14, 25, 41),
         "os": "macOS 27.0 (arm64)",
         "attempts": [
-            ("built-in sector copy", "partial", "2 unreadable sectors, filled with zeros"),
+            ("ADI's copier", "partial", "2 unreadable sectors, filled with zeros"),
             ("dd", "partial", "4 read errors, filled with zeros"),
         ],
     }
@@ -669,12 +669,12 @@ Drive:         TEAC FD-05PUB (disk9)
 Computer:      macOS 27.0 (arm64)
 Started:       2026-12-03 14:22:05
 Finished:      2026-12-03 14:25:41
-Made with:     built-in sector copy
+Made with:     ADI's copier
 Image type:    raw sector image: 2,880 sectors of 512 bytes read from /dev/rdisk9
 Result:        INCOMPLETE. About 1.0 KB could not be read; those parts are filled with zeros.
 
 Methods tried, in order:
-  1. built-in sector copy: partly worked (2 unreadable sectors, filled with zeros)
+  1. ADI's copier: partly worked (2 unreadable sectors, filled with zeros)
   2. dd: partly worked (4 read errors, filled with zeros)
 
 “Other attempts” holds incomplete copies from methods that only partly

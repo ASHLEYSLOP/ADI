@@ -411,7 +411,7 @@ class Redumper(Method):
         return f"ISO, made with {version}"
 
 
-# ---------------------------------------------------------------- ADI's own copier
+# ---------------------------------------------------------------- ADI's copier
 
 
 class RescueCopy(Method):
@@ -420,11 +420,7 @@ class RescueCopy(Method):
     def __init__(self, variant="primary"):
         self.variant = variant
         self.id = "rescue" if variant == "primary" else "rescue-alt"
-        self.title = (
-            "built-in sector copy"
-            if variant == "primary"
-            else "built-in sector copy (second device path)"
-        )
+        self.title = "ADI's copier" if variant == "primary" else "ADI's copier (second device path)"
 
     def available(self, target):
         return (
@@ -456,7 +452,7 @@ class RescueCopy(Method):
             dev.close()
         desc = (
             f"{kind}: {result.sectors:,} sectors of {result.sector_size} bytes "
-            f"read from {path} by ADI's own copier"
+            f"read from {path} by ADI's copier"
         )
         if result.nothing_read:
             os.remove(image)

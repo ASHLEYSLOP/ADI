@@ -83,3 +83,9 @@ def test_a_target_cant_name_a_file_for_the_worker_to_read(monkeypatch):
     monkeypatch.setattr(devices, "scan", lambda allow_virtual=False: devices.Scan())
     with pytest.raises(UserError):
         devices.revalidate(target)  # not a disk that's plugged in
+
+
+def test_adis_copier_has_one_name_everywhere():
+    # The README calls it "ADI's copier"; receipts should too, so people can look it up.
+    for variant in ("primary", "alternate"):
+        assert RescueCopy(variant).title.startswith("ADI's copier")
