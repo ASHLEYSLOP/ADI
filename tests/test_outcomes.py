@@ -226,6 +226,19 @@ def test_redumper_force_split_is_partial_with_error_samples(tmp_path, monkeypatc
     assert outcome.description.endswith("; some sectors had read errors (split with --force-split)")
 
 
+def test_redumper_partial_counts_what_refine_left_unread(tmp_path, monkeypatch, redumper):
+    disc_log = "SCSI: 10 samples\nC2: 5 samples\n"
+
+    def refine(cmd, log_path):  # refine got most of it back
+        write(log_path, "SCSI: 0 samples\nC2: 2 samples\n")
+        return 0
+
+    outcome, _, _, _ = run_redumper(
+        tmp_path, monkeypatch, dump_only(1, disc_log), refine, nothing(1), image_step(1)
+    )
+    assert outcome.status == "partial" and outcome.bad_bytes == 2 * 4
+
+
 def test_redumper_force_split_with_no_counts_assumes_one_sector(tmp_path, monkeypatch, redumper):
     outcome, _, _, _ = run_redumper(
         tmp_path, monkeypatch, dump_only(1), nothing(0), nothing(1), image_step(1)

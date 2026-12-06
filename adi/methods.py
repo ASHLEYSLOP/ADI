@@ -306,10 +306,11 @@ class Redumper(Method):
         if self._has_dump(out, base):
             # The dump finished with errors: go over the bad parts again, then split.
             job.progress(None, stubborn=True)
+            refine_log = job.log_path("redumper-refine")
             run_tool(
                 job,
                 [exe, "refine", "--retries=20", *drive_opt, *image],
-                job.log_path("redumper-refine"),
+                refine_log,
                 parse,
                 cwd=out,
                 quiet_limit=self.quiet_limit,
@@ -324,7 +325,11 @@ class Redumper(Method):
                 cwd=out,
             )
             if self._has_image(out, base):
-                bad = self._error_bytes(log) or 2352
+                # refine re-reads the bad parts, so its count is the up-to-date one.
+                samples = self._error_samples(refine_log)
+                if samples is None:
+                    samples = self._error_samples(log)
+                bad = (samples or 0) * 4 or 2352  # 4 bytes a sample; else assume one sector
                 return Outcome(
                     Status.PARTIAL,
                     bad_bytes=bad,
@@ -349,10 +354,17 @@ class Redumper(Method):
                 return target.id
         return target.id  # "disk4" on macOS, "E:" on Windows
 
+    # redumper reports read errors in two places, and these read each. Neither format has
+    # been checked against a log from a real damaged disc yet (see SMOKE_TEST.md):
+    # - its progress line, e.g. "[ 45%] LBA: 1234/330000, errors: { SCSI: 0, C2: 12 }"
+    PROGRESS_ERRORS = re.compile(r"(?:SCSIs?|C2s?|EDC): (\d+)")
+    # - the summary when it finishes, e.g. "  C2: 4816 samples", one line per kind
+    SUMMARY_ERRORS = re.compile(r"^\s*(?:SCSI|C2): (\d+) samples", re.M)
+
     def _parser(self, job):
         def parse(line):
             m = re.search(r"\[\s*(\d+)%\]", line)
-            errors = sum(int(x) for x in re.findall(r"(?:SCSIs?|C2s?|EDC): (\d+)", line))
+            errors = sum(int(x) for x in self.PROGRESS_ERRORS.findall(line))
             if m:
                 job.progress(int(m.group(1)) / 100, stubborn=errors > 0)
 
@@ -371,17 +383,15 @@ class Redumper(Method):
             f.startswith(base) and f.endswith((".scram", ".state", ".iso")) for f in os.listdir(out)
         )
 
-    @staticmethod
-    def _error_bytes(log):
+    @classmethod
+    def _error_samples(cls, log):
+        """The unreadable samples in a redumper log's last summary, or None if it has none."""
         try:
             with open(log, encoding="utf-8", errors="replace") as f:
-                text = f.read()
+                counts = cls.SUMMARY_ERRORS.findall(f.read())
         except OSError:
-            return 0
-        samples = sum(
-            int(x) for x in re.findall(r"^\s*(?:SCSI|C2): (\d+) samples", text, re.M)[-2:]
-        )
-        return samples * 4
+            return None
+        return sum(int(x) for x in counts[-2:]) if counts else None  # the last SCSI and C2
 
     @staticmethod
     def _describe(out, base):
