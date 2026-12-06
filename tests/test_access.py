@@ -636,6 +636,19 @@ def test_windows_never_asks_and_reads_anyway_if_the_lock_never_comes():
     assert job.statuses() == ["Waiting for Windows to let go of the disk…"]
 
 
+def test_a_drive_that_isnt_ready_is_logged_once_not_every_try(caplog):
+    caplog.set_level("INFO", logger="adi.access")
+    _, _, lock, _ = take_win([21] * 50 + [0])
+    assert lock.tries == 51
+    assert sum("Windows error 21" in r.getMessage() for r in caplog.records) == 1
+
+
+def test_a_drive_thats_gone_isnt_called_adis_mistake(caplog):
+    got, _, _, _ = take_win([2])
+    assert got.words == "couldn't be locked (Windows error 2), so it was read while mounted"
+    assert "mistake" not in caplog.text
+
+
 def test_a_lock_asked_for_wrongly_isnt_busy():
     # Error 87: the handle lacks the access a lock needs. ADI's mistake: don't wait.
     got, clock, lock, _ = take_win([87])

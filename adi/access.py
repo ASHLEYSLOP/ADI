@@ -552,7 +552,8 @@ def win_answer(error):
         return Answer(free=True)
     if error in WIN_BUSY or error == WIN_NOT_READY:
         return Answer()
-    return Answer(give_up=True)  # e.g. 87: the lock was asked for wrongly (ADI's mistake)
+    # e.g. 87: the lock was asked for wrongly (ADI's mistake), or 2: the drive's gone
+    return Answer(give_up=True)
 
 
 class WinDisk:
@@ -589,11 +590,11 @@ class WinDisk:
         return False
 
     def let_go(self, timeout):
-        self.error = self.lock.try_lock()
+        before, self.error = self.error, self.lock.try_lock()
         if self.error == WIN_DENIED and not self.lock.opened:  # a policy, not busy
             log.warning("Windows won't let ADI open %s to lock it: writing is denied", self.letter)
             return Answer(give_up=True)
-        if self.error not in (0, *WIN_BUSY):
+        if self.error not in (0, *WIN_BUSY) and self.error != before:  # not every 0.1 s
             log.info("locking %s: Windows error %s", self.letter, self.error)
         return win_answer(self.error)
 
@@ -619,7 +620,7 @@ class WinDisk:
                 "Windows kept it in use, so it was read while mounted; something may "
                 "have changed it during the read"
             )
-        log.error("couldn't lock %s: Windows error %s (ADI's mistake)", self.letter, self.error)
+        log.error("couldn't lock %s: Windows error %s, which isn't busy", self.letter, self.error)
         return f"couldn't be locked (Windows error {self.error}), so it was read while mounted"
 
     def finish(self, ejected):
