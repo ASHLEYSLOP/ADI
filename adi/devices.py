@@ -50,13 +50,31 @@ def scan(allow_virtual=False):
 
 
 def revalidate(target, allow_virtual=False):
-    """Checks the disk is still there and still removable, right before imaging."""
+    """Finds the disk the user picked again, right before imaging, and checks it's the same.
+
+    The worker runs with admin rights and is told which disk to read, so it looks
+    again rather than trusting that: still there, still removable, and still the
+    same drive and disk. A different disk that has taken its place isn't imaged.
+    """
     if target.kind == "flux":
         return target
     for t in scan(allow_virtual).targets:
         if t.id == target.id and t.kind == target.kind:
+            if not same_disk(t, target):
+                raise UserError("changed", f"{target.id} was {target}, but is now {t}")
             return t
     raise UserError("gone", f"{target.id} is no longer available")
+
+
+def same_disk(a, b):
+    """False if anything tells these apart: the drive's model or serial number, or the
+    disk's size or label. A detail only one of them knows proves nothing (on Linux an
+    administrator can sometimes read a label or serial that the user couldn't)."""
+
+    def details(t):
+        return t.model, t.extra.get("serial", ""), t.size, t.label
+
+    return all(x == y for x, y in zip(details(a), details(b), strict=True) if x and y)
 
 
 # ---------------------------------------------------------------- Greaseweazle
@@ -192,6 +210,7 @@ def _scan_windows(result):
                 extra={
                     "devnum": d["devnum"],
                     "physical_ok": d["physical_ok"],
+                    "serial": d["serial"],
                 },
             )
         )
@@ -201,7 +220,8 @@ def _scan_windows(result):
 
 
 def _lsblk():
-    code, out = run_quiet(["lsblk", "-J", "-b", "-o", "NAME,TYPE,RM,SIZE,MODEL,LABEL,MOUNTPOINT"])
+    columns = "NAME,TYPE,RM,SIZE,MODEL,SERIAL,LABEL,MOUNTPOINT"
+    code, out = run_quiet(["lsblk", "-J", "-b", "-o", columns])
     if code != 0:
         return []
     try:
@@ -268,6 +288,7 @@ def _scan_linux(result):
                 model=model,
                 label=label or "",
                 size=size,
+                extra={"serial": (d.get("serial") or "").strip()},
             )
         )
 

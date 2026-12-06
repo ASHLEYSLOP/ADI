@@ -253,3 +253,9 @@ def test_a_disk_nothing_can_read_gets_its_own_message():
     window = Window()
     window.handle({"type": "error", "code": "no_method", "detail": "removable", "gen": 1})
     assert window.said == ["I don't have a way to read this kind of disk on this computer."]
+
+
+def test_a_disk_that_changed_after_you_picked_it_gets_its_own_message():
+    window = Window()
+    window.handle({"type": "error", "code": "changed", "detail": "disk9", "gen": 1})
+    assert window.said[-1] == gui.TEXT["changed"]

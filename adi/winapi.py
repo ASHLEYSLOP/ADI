@@ -152,7 +152,8 @@ def device_number(h):
 
 
 def device_properties(h):
-    """Vendor, product and whether the media is removable, from STORAGE_DEVICE_DESCRIPTOR."""
+    """Vendor, product, serial number and whether the media is removable, from
+    STORAGE_DEVICE_DESCRIPTOR."""
     query = struct.pack("<II4x", 0, 0)  # StorageDeviceProperty, PropertyStandardQuery
     out = ioctl(h, IOCTL_STORAGE_QUERY_PROPERTY, query, 1024)
     if not out or len(out) < 32:
@@ -165,11 +166,12 @@ def device_properties(h):
         return out[offset : end if end >= 0 else None].decode("ascii", "replace").strip()
 
     removable = out[10] != 0
-    vendor_off, product_off, rev_off = struct.unpack_from("<III", out, 12)
+    vendor_off, product_off, rev_off, serial_off = struct.unpack_from("<IIII", out, 12)
     return {
         "vendor": text(vendor_off),
         "product": text(product_off),
         "revision": text(rev_off),
+        "serial": text(serial_off),
         "removable": removable,
     }
 
@@ -208,6 +210,7 @@ def list_drives():
             "devnum": None,
             "vendor": "",
             "product": "",
+            "serial": "",
             "label": "",
             "size": 0,
             "physical_ok": False,
@@ -222,6 +225,7 @@ def list_drives():
                 props = device_properties(h)
                 if props:
                     info["vendor"], info["product"] = props["vendor"], props["product"]
+                    info["serial"] = props["serial"]
             finally:
                 k32.CloseHandle(h)
         if info["present"]:

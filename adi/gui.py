@@ -59,6 +59,8 @@ TEXT = {
     "Make Image to start again.",
     "space": "There isn't enough free space on this computer for this disk. It needs "
     "about {need}. Free up some space and try again.",
+    "changed": "The disk in the drive isn't the one you picked, so I left it alone. "
+    "Click Make Image to look again.",
     "crash": "Something went wrong on my end. Please click Make Image to try again.",
     "no_method": "I don't have a way to read this kind of disk on this computer.",
     "stopped": "Stopped. Click Make Image to start again.",

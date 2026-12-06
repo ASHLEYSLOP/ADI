@@ -1,5 +1,6 @@
 import os
 import struct
+from dataclasses import replace
 
 import pytest
 
@@ -121,3 +122,44 @@ def test_a_made_up_layout_gives_no_size_rather_than_a_short_one(media_type):
 
 def test_a_short_answer_gives_no_size():
     assert rawdev.size_from_geometry(b"\0" * 8) == 0 and rawdev.size_from_geometry(None) == 0
+
+
+ZIP_DISK = Target(
+    kind="removable",
+    id="disk9",
+    name="Zip disk",
+    model="IOMEGA ZIP 100",
+    label="BACKUP 1",
+    size=100_431_872,
+    extra={"serial": "A1B2"},
+)
+
+
+def found(monkeypatch, *targets):
+    monkeypatch.setattr(devices, "scan", lambda allow_virtual=False: devices.Scan(list(targets)))
+
+
+def test_the_disk_you_picked_is_found_again(monkeypatch):
+    found(monkeypatch, replace(ZIP_DISK, extra={"serial": "A1B2", "virtual": False}))
+    assert devices.revalidate(ZIP_DISK).extra["virtual"] is False  # the fresh details
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"label": "BACKUP 2"},  # another disk in the same drive
+        {"size": 250_609_664},  # a 250 MB disk
+        {"model": "IOMEGA ZIP 250"},  # another drive, given the same name
+        {"extra": {"serial": "C3D4"}},  # an identical drive, given the same name
+    ],
+)
+def test_a_different_disk_in_the_same_place_isnt_imaged(monkeypatch, change):
+    found(monkeypatch, replace(ZIP_DISK, **change))
+    with pytest.raises(UserError) as e:
+        devices.revalidate(ZIP_DISK)
+    assert e.value.code == "changed"
+
+
+def test_a_detail_only_one_scan_knows_proves_nothing(monkeypatch):
+    found(monkeypatch, replace(ZIP_DISK, label="", extra={}))  # say, no udev for the user
+    assert devices.revalidate(ZIP_DISK).id == "disk9"
