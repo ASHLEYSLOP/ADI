@@ -202,3 +202,8 @@ def test_linux_doesnt_take_a_mode_2_disc_for_more_than_one_session(drive):
     # Linux can set xa_flag for any Mode 2 (XA) disc, such as a PlayStation one.
     ioctl = cdrom([(1, True)], xa=True)
     assert disc._linux_layout(drive, ioctl) == Layout(1, 0, 1)
+
+
+def test_linux_keeps_the_tracks_when_a_drive_cant_tell_its_sessions(drive):
+    ioctl = cdrom([(1, True), (2, False)], multisession_fails=True)
+    assert disc._linux_layout(drive, ioctl) == Layout(2, 1, 1)
