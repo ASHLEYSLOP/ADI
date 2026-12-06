@@ -52,6 +52,7 @@ LIGHTROOM = (
     "Lightroom Classic.app/Contents/MacOS/Adobe Lightroom Classic)\n"
 )
 KERNEL = "Unmount of disk7 failed: at least one volume could not be unmounted\n"
+GONE = "Unmount failed for disk7\n"  # the disk was taken out
 
 
 def test_diskutils_answers():
@@ -61,6 +62,14 @@ def test_diskutils_answers():
     assert mac_answer(1, ALREADY).free  # never busy
     for slow_or_unnamed in (mac_answer(-1, TIMED_OUT), mac_answer(1, KERNEL)):
         assert not slow_or_unnamed.free and not slow_or_unnamed.holders
+
+
+def test_a_disk_thats_gone_is_given_up_on_at_once(monkeypatch):
+    # Asking again won't bring it back; the read then says it's gone.
+    assert mac_answer(1, GONE).give_up and not mac_answer(1, KERNEL).give_up
+    mac = Mac(monkeypatch, [(1, GONE)], force=(1, GONE))
+    _, clock = take(Asker(), MacDisk(FLOPPY))
+    assert clock.now < 5 and len(mac.unmounts()) == 2  # once, then the force
 
 
 def test_an_app_that_says_no_its_own_way_is_named_by_its_pid():

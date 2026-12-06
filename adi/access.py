@@ -245,11 +245,14 @@ def mac_answer(code, output):
     """What `diskutil unmountDisk` said, as an Answer.
 
     It says "dissented by PID n (path)" and "Dissenter parent PPID n (path)" when
-    something holds a volume; exit 1 with "already unmounted" isn't a failure; and
-    giving up after a minute (or our timeout) isn't busy, only slow.
+    something holds a volume; exit 1 with "already unmounted" isn't a failure;
+    giving up after a minute (or our timeout) isn't busy, only slow; and a disk
+    that's gone ("Unmount failed for disk7") won't come back by asking again.
     """
     if code == 0 or "already unmounted" in output:
         return Answer(free=True)
+    if re.search(r"^Unmount failed for |^Unable to find disk", output, re.M):
+        return Answer(give_up=True)
     who = re.search(r"(?<!P)PID (\d+)(?: \(([^)]*)\))?", output)
     parent = re.search(r"PPID \d+ \(([^)]*)\)", output)
     if not who:
