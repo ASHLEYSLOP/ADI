@@ -172,9 +172,9 @@ def redumper_root():
     return os.path.join(resource_root(), "vendor", "redumper")
 
 
-def find_redumper(root=None):
+def find_redumper():
     name = "redumper.exe" if IS_WIN else "redumper"
-    for dirpath, _dirs, files in os.walk(root or redumper_root()):
+    for dirpath, _dirs, files in os.walk(redumper_root()):
         if name in files:
             return os.path.join(dirpath, name)
     return None

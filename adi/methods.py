@@ -286,7 +286,7 @@ class Redumper(Method):
         return target.kind == "optical" and find_redumper() is not None
 
     def run(self, job, out):
-        exe = self._prepare(job.work)
+        exe = prepare_redumper(job.work)
         base = job.base
         image = [f"--image-path={out}", f"--image-name={base}"]
         drive = self._drive(job.target)
@@ -341,9 +341,6 @@ class Redumper(Method):
                     + "; some sectors had read errors (split with --force-split)",
                 )
         return Outcome(Status.FAILED, note=note or f"redumper exited with code {rc}")
-
-    def _prepare(self, work):
-        return prepare_redumper(work)
 
     @staticmethod
     def _drive(target):

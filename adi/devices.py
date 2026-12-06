@@ -17,7 +17,6 @@ from adi.common import IS_LINUX, IS_MAC, IS_WIN, Target, UserError, friendly_kin
 class Scan:
     targets: list = field(default_factory=list)
     empty_drives: list = field(default_factory=list)  # "CD drive", "floppy drive"
-    greaseweazle: bool = False
 
 
 def scan(allow_virtual=False):
@@ -31,7 +30,6 @@ def scan(allow_virtual=False):
             _scan_linux(result)
     finally:
         for port in find_greaseweazles():
-            result.greaseweazle = True
             result.targets.append(
                 Target(kind="flux", id=port, name=friendly_kind("flux"), model="Greaseweazle")
             )
@@ -180,7 +178,6 @@ def _scan_windows(result):
                 size=size,
                 extra={
                     "devnum": d["devnum"],
-                    "devtype": d["devtype"],
                     "physical_ok": d["physical_ok"],
                 },
             )

@@ -150,7 +150,7 @@ def test_gw_no_file_and_quiet_log_says_the_exit_code(tmp_path, monkeypatch):
 
 @pytest.fixture
 def redumper(monkeypatch):
-    monkeypatch.setattr(Redumper, "_prepare", lambda self, work: "redumper")
+    monkeypatch.setattr(methods, "prepare_redumper", lambda work: "redumper")
     monkeypatch.setattr(Redumper, "_drive", staticmethod(lambda target: "disk4"))
     monkeypatch.setattr(methods, "redumper_version", lambda: "b778")
 

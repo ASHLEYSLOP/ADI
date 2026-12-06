@@ -34,7 +34,7 @@ from adi.common import (
     stamp,
     work_parent,
 )
-from adi.methods import chain_for
+from adi.methods import Outcome, chain_for
 from adi.receipt import write_receipt
 
 log = logging.getLogger(__name__)
@@ -128,8 +128,6 @@ def orchestrate(job, methods):
             raise
         except Exception as e:
             log.exception("%s crashed", method.id)
-            from adi.methods import Outcome
-
             outcome = Outcome(Status.FAILED, note=f"{type(e).__name__}: {e}")
         log.info(
             "%s: %s, %s bad bytes. %s", method.id, outcome.status, outcome.bad_bytes, outcome.note
