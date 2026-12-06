@@ -54,8 +54,11 @@ def write_receipt(folder, info, on_progress=None):
 
     lines = [f"{APP_NAME} {VERSION}", ""]
     if info.get("problem"):
-        lines += ["PROBLEM REPORT: this disk could not be read by any method.",
-                  "The notes below say what each method ran into.", ""]
+        lines += [
+            "PROBLEM REPORT: this disk could not be read by any method.",
+            "The notes below say what each method ran into.",
+            "",
+        ]
     disk = t.name + (f", labelled “{t.label}”" if t.label else "")
     lines.append(f"Disk:          {disk}")
     if t.size:
@@ -70,15 +73,20 @@ def write_receipt(folder, info, on_progress=None):
         if info["status"] == "complete":
             lines.append("Result:        COMPLETE. Every part of the disk was read.")
         else:
-            lines.append(f"Result:        INCOMPLETE. About {human_size(info['bad_bytes']) or 'some'}"
-                         " could not be read; those parts are filled with zeros.")
+            lines.append(
+                f"Result:        INCOMPLETE. About {human_size(info['bad_bytes']) or 'some'}"
+                " could not be read; those parts are filled with zeros."
+            )
     lines += ["", "Methods tried, in order:"]
     for i, (title, status, note) in enumerate(info["attempts"], 1):
         word = {"complete": "worked", "partial": "partly worked", "failed": "failed"}[status]
         lines.append(f"  {i}. {title}: {word}" + (f" ({note})" if note else ""))
     if any(rel.startswith("Other attempts") for rel, _, _ in hashed):
-        lines += ["", "“Other attempts” holds incomplete copies from methods that only partly",
-                  "worked. They may have parts the main image is missing."]
+        lines += [
+            "",
+            "“Other attempts” holds incomplete copies from methods that only partly",
+            "worked. They may have parts the main image is missing.",
+        ]
     lines += ["", "Files:"]
     for rel, size, h in hashed:
         lines.append(f"  {rel}")
@@ -87,8 +95,11 @@ def write_receipt(folder, info, on_progress=None):
     if not hashed:
         lines.append("  (none)")
     if not info.get("problem"):
-        lines += ["", "ADI never writes to the disk. Images are read-only copies of every sector,",
-                  "so deleted files and unused space are included."]
+        lines += [
+            "",
+            "ADI never writes to the disk. Images are read-only copies of every sector,",
+            "so deleted files and unused space are included.",
+        ]
     lines.append("")
     path = os.path.join(folder, RECEIPT_NAME)
     with open(path, "w", encoding="utf-8", newline="\r\n") as f:

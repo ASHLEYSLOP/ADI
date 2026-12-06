@@ -60,6 +60,7 @@ def will_ask(need_admin):
         return os.geteuid() != 0
     if IS_WIN:
         from adi import winapi
+
         return not winapi.is_elevated()
     return IS_LINUX and os.geteuid() != 0 and shutil.which("pkexec") is not None
 
@@ -69,22 +70,38 @@ def launch_worker(args, need_admin):
     if need_admin and IS_MAC and os.geteuid() != 0:
         shell = " ".join(shlex.quote(a) for a in argv) + " >/dev/null 2>&1"
         prompt = f"{APP_NAME} needs your password to read the disk."
-        script = (f"do shell script {_applescript_string(shell)} "
-                  f"with prompt {_applescript_string(prompt)} with administrator privileges")
-        proc = subprocess.Popen(["osascript", "-e", script], stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        script = (
+            f"do shell script {_applescript_string(shell)} "
+            f"with prompt {_applescript_string(prompt)} with administrator privileges"
+        )
+        proc = subprocess.Popen(
+            ["osascript", "-e", script],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
         return Launch(proc, kind="osascript")
     if need_admin and IS_WIN:
         from adi import winapi
+
         if not winapi.is_elevated():
             try:
                 return Launch(elevated=winapi.ElevatedProcess(argv))
             except PermissionError:
                 raise AuthCancelled()
     if need_admin and IS_LINUX and os.geteuid() != 0 and shutil.which("pkexec"):
-        proc = subprocess.Popen(["pkexec", *argv], stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        proc = subprocess.Popen(
+            ["pkexec", *argv],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
         return Launch(proc, kind="pkexec")
-    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.PIPE, creationflags=NO_WINDOW)
+    proc = subprocess.Popen(
+        argv,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        creationflags=NO_WINDOW,
+    )
     return Launch(proc)

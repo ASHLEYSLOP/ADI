@@ -44,6 +44,7 @@ def download(url):
     try:  # python.org's macOS Python has no certificates of its own
         import ssl
         import certifi
+
         context = ssl.create_default_context(cafile=certifi.where())
     except ImportError:
         pass
@@ -76,8 +77,14 @@ def main():
                 shutil.copy2(target, link)
 
     exe_name = "redumper.exe" if plat.startswith("windows") else "redumper"
-    exe = next((os.path.join(d, exe_name) for d, _, files in os.walk(os.path.join(tmp, "x"))
-                if exe_name in files), None)
+    exe = next(
+        (
+            os.path.join(d, exe_name)
+            for d, _, files in os.walk(os.path.join(tmp, "x"))
+            if exe_name in files
+        ),
+        None,
+    )
     if not exe:
         sys.exit("redumper executable not found in the download")
     top = os.path.dirname(exe)

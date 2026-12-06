@@ -44,12 +44,12 @@ class UserError(Exception):
 class Target:
     """One disk we could image."""
 
-    kind: str          # "optical" (CD/DVD), "removable" (floppy, Zip, card) or "flux" (Greaseweazle)
-    id: str            # macOS "disk4", Windows "E:", Linux "/dev/sr0", Greaseweazle serial port
-    name: str          # friendly kind, such as "CD or DVD"
-    model: str = ""    # the drive's make and model, if known
-    label: str = ""    # the disk's volume label, if any
-    size: int = 0      # bytes, 0 if unknown
+    kind: str  # "optical" (CD/DVD), "removable" (floppy, Zip, card) or "flux" (Greaseweazle)
+    id: str  # macOS "disk4", Windows "E:", Linux "/dev/sr0", Greaseweazle serial port
+    name: str  # friendly kind, such as "CD or DVD"
+    model: str = ""  # the drive's make and model, if known
+    label: str = ""  # the disk's volume label, if any
+    size: int = 0  # bytes, 0 if unknown
     extra: dict = field(default_factory=dict)
 
     def encode(self):
@@ -89,8 +89,9 @@ def friendly_kind(kind, size=0, model=""):
 
 def default_base(target):
     """File name to use when the disk has no label."""
-    return {"CD or DVD": "CD", "Floppy disk": "Floppy",
-            "Floppy disk (Greaseweazle)": "Floppy"}.get(target.name, "Disk")
+    return {"CD or DVD": "CD", "Floppy disk": "Floppy", "Floppy disk (Greaseweazle)": "Floppy"}.get(
+        target.name, "Disk"
+    )
 
 
 def human_size(n):
@@ -104,8 +105,14 @@ def human_size(n):
 
 
 _UNSAFE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
-_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
-             *(f"LPT{i}" for i in range(1, 10))}
+_RESERVED = {
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
 
 
 def safe_name(text, fallback):
@@ -160,13 +167,15 @@ def downloads_dir():
     if IS_WIN:
         try:
             from adi import winapi
+
             return winapi.downloads_folder()
         except Exception:
             pass
     elif IS_LINUX:
         try:
-            p = subprocess.run(["xdg-user-dir", "DOWNLOAD"], capture_output=True,
-                               text=True, timeout=5).stdout.strip()
+            p = subprocess.run(
+                ["xdg-user-dir", "DOWNLOAD"], capture_output=True, text=True, timeout=5
+            ).stdout.strip()
             if p and os.path.isdir(p):
                 return p
         except (OSError, subprocess.SubprocessError):
@@ -177,9 +186,15 @@ def downloads_dir():
 def run_quiet(cmd, timeout=60):
     """Runs a short command and returns (exit code, output). Never raises."""
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
-                           stdin=subprocess.DEVNULL, creationflags=NO_WINDOW,
-                           errors="replace")
+        p = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+            creationflags=NO_WINDOW,
+            errors="replace",
+        )
         return p.returncode, (p.stdout or "") + (p.stderr or "")
     except (OSError, subprocess.SubprocessError) as e:
         return -1, str(e)

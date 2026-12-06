@@ -35,6 +35,7 @@ def device_path(target, variant="primary"):
 def open_device(path, kind):
     if IS_WIN and path.startswith("\\\\.\\"):
         from adi.winapi import RawWinDevice
+
         return RawWinDevice(path, kind)
     return PosixDevice(path, kind)
 
@@ -54,6 +55,7 @@ class PosixDevice:
         if stat.S_ISREG(st.st_mode):
             return (2048 if kind == "optical" else 512), st.st_size
         import fcntl
+
         if IS_MAC:
             DKIOCGETBLOCKSIZE, DKIOCGETBLOCKCOUNT = 0x40046418, 0x40086419
             bs = struct.unpack("I", fcntl.ioctl(self.fd, DKIOCGETBLOCKSIZE, b"\0" * 4))[0]

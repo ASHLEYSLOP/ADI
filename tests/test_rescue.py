@@ -29,7 +29,7 @@ class FakeDevice:
             if self.flaky.get(s, 0) > 0:
                 self.flaky[s] -= 1
                 raise OSError(errno.EIO, "Input/output error")
-        return self.data[offset:offset + length]
+        return self.data[offset : offset + length]
 
 
 def make(size=1474560, seed=1):
@@ -53,8 +53,8 @@ def test_bad_sectors_are_zeroed_and_listed(tmp_path):
     got = out.read_bytes()
     assert len(got) == len(data)
     for s in range(2880):
-        chunk = got[s * 512:(s + 1) * 512]
-        assert chunk == (b"\0" * 512 if s in bad else data[s * 512:(s + 1) * 512])
+        chunk = got[s * 512 : (s + 1) * 512]
+        assert chunk == (b"\0" * 512 if s in bad else data[s * 512 : (s + 1) * 512])
 
 
 def test_flaky_sectors_are_recovered_by_retries(tmp_path):
@@ -69,9 +69,11 @@ def test_flaky_sectors_are_recovered_by_retries(tmp_path):
 def test_cd_sector_size_and_odd_length(tmp_path):
     data = make(2048 * 1001)
     out = tmp_path / "out.iso"
-    result = rescue_copy(FakeDevice(data, sector_size=2048, bad={1000}), str(out), chunk_bytes=65536)
+    result = rescue_copy(
+        FakeDevice(data, sector_size=2048, bad={1000}), str(out), chunk_bytes=65536
+    )
     assert result.bad == [1000] and result.sectors == 1001
-    assert out.read_bytes()[:2048 * 1000] == data[:2048 * 1000]
+    assert out.read_bytes()[: 2048 * 1000] == data[: 2048 * 1000]
 
 
 @pytest.fixture
@@ -113,6 +115,7 @@ def test_cancel_stops(tmp_path):
         calls.append(1)
         if len(calls) > 2:
             raise Cancelled()
+
     with pytest.raises(Cancelled):
         rescue_copy(FakeDevice(make()), str(tmp_path / "x.img"), check_cancel=cancel)
 

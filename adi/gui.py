@@ -15,8 +15,17 @@ from tkinter import font as tkfont
 from tkinter import messagebox, ttk
 
 from adi import devices, elevate
-from adi.common import (APP_NAME, IS_LINUX, IS_MAC, IS_WIN, VERSION, downloads_dir,
-                        human_size, resource_root, run_quiet)
+from adi.common import (
+    APP_NAME,
+    IS_LINUX,
+    IS_MAC,
+    IS_WIN,
+    VERSION,
+    downloads_dir,
+    human_size,
+    resource_root,
+    run_quiet,
+)
 
 # For testing without real drives: ADI_DEV_ALLOW_VIRTUAL=1 offers attached disk images,
 # and ADI_DEV_FAIL=rescue,hdiutil makes those methods fail so the fallbacks run.
@@ -28,46 +37,70 @@ TEXT = {
     "looking": "Looking for your disk…",
     "nothing": "I can't find a disk. Have you plugged in your drive and put a disk in it?",
     "empty_cd": "Your CD drive is plugged in, but there's no disc in it. Put one in, "
-                "wait a few seconds, then click Make Image.",
+    "wait a few seconds, then click Make Image.",
     "empty_floppy": "Your floppy drive is plugged in, but there's no disk in it. "
-                    "Put one in, then click Make Image.",
+    "Put one in, then click Make Image.",
     "choose": "I found more than one disk. Pick the one to image, then click Make Image.",
     "password_mac": "Your Mac will ask for your password so I can read the disk.",
     "password_win": "Windows will ask if this app can make changes. Click Yes so I can read "
-                    "the disk. (It only reads it. Nothing on the disk is changed.)",
+    "the disk. (It only reads it. Nothing on the disk is changed.)",
     "password_linux": "Your computer will ask for your password so I can read the disk.",
-    "auth": "I need your computer's permission to read the disk. "
-            "Click Make Image to try again.",
+    "auth": "I need your computer's permission to read the disk. Click Make Image to try again.",
     "gone": "The disk was taken out before I finished. Put it back in and click "
-            "Make Image to start again.",
+    "Make Image to start again.",
     "space": "There isn't enough free space on this computer for this disk. It needs "
-             "about {need}. Free up some space and try again.",
+    "about {need}. Free up some space and try again.",
     "crash": "Something went wrong on my end. Please click Make Image to try again.",
     "stopped": "Stopped. Click Make Image to start again.",
     "tip": "Tip: write-protect floppies first. On a 3½-inch disk, slide the little tab "
-           "so you can see through the hole.",
+    "so you can see through the hole.",
 }
 
 PALETTES = {
-    "light": {"bg": "#F5F3EF", "text": "#1F2328", "muted": "#6B6F76", "accent": "#2F6FDB",
-              "hover": "#2559B5", "off": "#B8BCC4", "on_accent": "#FFFFFF", "link": "#2559B5"},
-    "dark": {"bg": "#1E1F22", "text": "#ECECEC", "muted": "#9A9DA3", "accent": "#4C8DF6",
-             "hover": "#3B78DD", "off": "#4A4D52", "on_accent": "#FFFFFF", "link": "#7FB0FF"},
+    "light": {
+        "bg": "#F5F3EF",
+        "text": "#1F2328",
+        "muted": "#6B6F76",
+        "accent": "#2F6FDB",
+        "hover": "#2559B5",
+        "off": "#B8BCC4",
+        "on_accent": "#FFFFFF",
+        "link": "#2559B5",
+    },
+    "dark": {
+        "bg": "#1E1F22",
+        "text": "#ECECEC",
+        "muted": "#9A9DA3",
+        "accent": "#4C8DF6",
+        "hover": "#3B78DD",
+        "off": "#4A4D52",
+        "on_accent": "#FFFFFF",
+        "link": "#7FB0FF",
+    },
 }
 
 
 def dark_mode():
     try:
         if IS_MAC:
-            return run_quiet(["defaults", "read", "-g", "AppleInterfaceStyle"], 5)[1].strip() == "Dark"
+            return (
+                run_quiet(["defaults", "read", "-g", "AppleInterfaceStyle"], 5)[1].strip() == "Dark"
+            )
         if IS_WIN:
             import winreg
-            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
-                                 r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+
+            key = winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            )
             return winreg.QueryValueEx(key, "AppsUseLightTheme")[0] == 0
         if IS_LINUX:
-            return "dark" in run_quiet(["gsettings", "get", "org.gnome.desktop.interface",
-                                        "color-scheme"], 5)[1]
+            return (
+                "dark"
+                in run_quiet(
+                    ["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"], 5
+                )[1]
+            )
     except Exception:
         pass
     return False
@@ -78,14 +111,41 @@ class BigButton(tk.Canvas):
 
     def __init__(self, master, text, command, colors, font, scale):
         w, h, r = int(300 * scale), int(92 * scale), int(22 * scale)
-        super().__init__(master, width=w, height=h, highlightthickness=0, bd=0,
-                         bg=colors["bg"], cursor="hand2")
+        super().__init__(
+            master, width=w, height=h, highlightthickness=0, bd=0, bg=colors["bg"], cursor="hand2"
+        )
         self.colors, self.command = colors, command
         self.enabled, self.hover = True, False
-        pts = [r, 2, w - r, 2, w - 2, 2, w - 2, r, w - 2, h - r, w - 2, h - 2, w - r, h - 2,
-               r, h - 2, 2, h - 2, 2, h - r, 2, r, 2, 2]
+        pts = [
+            r,
+            2,
+            w - r,
+            2,
+            w - 2,
+            2,
+            w - 2,
+            r,
+            w - 2,
+            h - r,
+            w - 2,
+            h - 2,
+            w - r,
+            h - 2,
+            r,
+            h - 2,
+            2,
+            h - 2,
+            2,
+            h - r,
+            2,
+            r,
+            2,
+            2,
+        ]
         self.shape = self.create_polygon(pts, smooth=True, fill=colors["accent"], outline="")
-        self.label = self.create_text(w // 2, h // 2, text=text, fill=colors["on_accent"], font=font)
+        self.label = self.create_text(
+            w // 2, h // 2, text=text, fill=colors["on_accent"], font=font
+        )
         self.bind("<Enter>", lambda e: self._hover(True))
         self.bind("<Leave>", lambda e: self._hover(False))
         self.bind("<ButtonRelease-1>", lambda e: self.enabled and self.command())
@@ -151,8 +211,7 @@ class Channel:
             reader = conn.makefile("r", encoding="utf-8")
             hello = json.loads(reader.readline() or "{}")
             expected = self.expected
-            if not expected or not secrets.compare_digest(str(hello.get("token", "")),
-                                                          expected[0]):
+            if not expected or not secrets.compare_digest(str(hello.get("token", "")), expected[0]):
                 conn.close()
                 return
             conn.settimeout(None)
@@ -195,6 +254,7 @@ class App:
         if IS_WIN:
             try:
                 import ctypes
+
                 ctypes.windll.shcore.SetProcessDpiAwareness(1)
             except Exception:
                 pass
@@ -217,8 +277,16 @@ class App:
         frame.pack(fill="both", expand=True)
         self.button = BigButton(frame, "Make Image", self.on_click, c, big, scale)
         self.button.pack()
-        self.message = tk.Label(frame, text=TEXT["ready"], wraplength=wrap, justify="center",
-                                bg=c["bg"], fg=c["text"], font=self.f_text, height=4)
+        self.message = tk.Label(
+            frame,
+            text=TEXT["ready"],
+            wraplength=wrap,
+            justify="center",
+            bg=c["bg"],
+            fg=c["text"],
+            font=self.f_text,
+            height=4,
+        )
         self.message.pack(pady=(int(14 * scale), 4), fill="x")
         holder = tk.Frame(frame, bg=c["bg"], height=int(14 * scale), width=int(300 * scale))
         holder.pack_propagate(False)
@@ -226,13 +294,26 @@ class App:
         self.bar = ttk.Progressbar(holder, mode="determinate", maximum=100)
         self.after_bar = tk.Frame(frame, bg=c["bg"])
         self.after_bar.pack(fill="x")
-        self.link = tk.Label(self.after_bar, text="Show me", bg=c["bg"], fg=c["link"],
-                             font=self.f_link, cursor="hand2")
+        self.link = tk.Label(
+            self.after_bar,
+            text="Show me",
+            bg=c["bg"],
+            fg=c["link"],
+            font=self.f_link,
+            cursor="hand2",
+        )
         self.link.bind("<ButtonRelease-1>", lambda e: self.reveal())
         self.choices = tk.Frame(self.after_bar, bg=c["bg"])
         self.choice = tk.IntVar(value=-1)
-        tk.Label(frame, text=TEXT["tip"], wraplength=wrap, justify="center", bg=c["bg"],
-                 fg=c["muted"], font=small).pack(side="bottom", pady=(int(12 * scale), 0))
+        tk.Label(
+            frame,
+            text=TEXT["tip"],
+            wraplength=wrap,
+            justify="center",
+            bg=c["bg"],
+            fg=c["muted"],
+            font=small,
+        ).pack(side="bottom", pady=(int(12 * scale), 0))
 
         root.bind("<Return>", lambda e: self.on_click())
         root.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -324,11 +405,20 @@ class App:
         for child in self.choices.winfo_children():
             child.destroy()
         for i, t in enumerate(targets):
-            tk.Radiobutton(self.choices, text=t.describe(), variable=self.choice, value=i,
-                           bg=self.c["bg"], fg=self.c["text"], activebackground=self.c["bg"],
-                           activeforeground=self.c["text"], selectcolor=self.c["bg"],
-                           highlightthickness=0, font=self.f_text, anchor="w"
-                           ).pack(fill="x", anchor="w")
+            tk.Radiobutton(
+                self.choices,
+                text=t.describe(),
+                variable=self.choice,
+                value=i,
+                bg=self.c["bg"],
+                fg=self.c["text"],
+                activebackground=self.c["bg"],
+                activeforeground=self.c["text"],
+                selectcolor=self.c["bg"],
+                highlightthickness=0,
+                font=self.f_text,
+                anchor="w",
+            ).pack(fill="x", anchor="w")
         self.choices.pack(pady=(6, 0))
         self.say(TEXT["choose"])
 
@@ -337,9 +427,12 @@ class App:
         self.choices.pack_forget()
 
     def about(self):
-        messagebox.showinfo(APP_NAME, f"{APP_NAME} {VERSION}\n\nMakes full images of floppies, "
-                            "CDs and other disks, deleted parts and all.\n\n"
-                            "Free and open source: github.com/ASHLEYSLOP/ADI")
+        messagebox.showinfo(
+            APP_NAME,
+            f"{APP_NAME} {VERSION}\n\nMakes full images of floppies, "
+            "CDs and other disks, deleted parts and all.\n\n"
+            "Free and open source: github.com/ASHLEYSLOP/ADI",
+        )
 
     # ------------------------------------------------------------ the flow
 
@@ -365,6 +458,7 @@ class App:
             except Exception:
                 found = devices.Scan()
             self.q.put({"type": "scan", "scan": found})
+
         threading.Thread(target=look, daemon=True).start()
 
     def on_scan(self, found):
@@ -386,8 +480,16 @@ class App:
         self.progress(None)
         token = secrets.token_hex(16)
         gen = self.channel.expect(token)
-        args = ["--port", str(self.channel.port), "--token", token, "--target", target.encode(),
-                "--work-parent", tempfile.gettempdir()]
+        args = [
+            "--port",
+            str(self.channel.port),
+            "--token",
+            token,
+            "--target",
+            target.encode(),
+            "--work-parent",
+            tempfile.gettempdir(),
+        ]
         if hasattr(os, "getuid"):
             args += ["--uid", str(os.getuid()), "--gid", str(os.getgid())]
         if ALLOW_VIRTUAL:
@@ -399,8 +501,9 @@ class App:
         if elevate.will_ask(need_admin):
             # Say what's coming before it comes: on Windows the "Yes/No" prompt holds
             # everything up until it's answered, so this has to be on screen first.
-            self.say(TEXT["password_mac" if IS_MAC else "password_win" if IS_WIN
-                          else "password_linux"])
+            self.say(
+                TEXT["password_mac" if IS_MAC else "password_win" if IS_WIN else "password_linux"]
+            )
             self.root.update_idletasks()
         try:
             launch = elevate.launch_worker(args, need_admin)
@@ -414,8 +517,10 @@ class App:
 
         def watch():
             code = launch.wait()
-            self.q.put({"type": "exited", "gen": gen, "code": code,
-                        "auth": launch.auth_cancelled(code)})
+            self.q.put(
+                {"type": "exited", "gen": gen, "code": code, "auth": launch.auth_cancelled(code)}
+            )
+
         threading.Thread(target=watch, daemon=True).start()
 
     def poll(self):
@@ -468,36 +573,50 @@ class App:
         try:
             dest, in_home = place(src, name)
         except OSError as e:
-            self.idle(f"I made the image but couldn't put it in your Downloads folder "
-                      f"({e.strerror or e}). It's in {src}.")
+            self.idle(
+                f"I made the image but couldn't put it in your Downloads folder "
+                f"({e.strerror or e}). It's in {src}."
+            )
             return
         work = os.path.dirname(src)
         if os.path.basename(work).startswith("ADI-"):
             shutil.rmtree(work, ignore_errors=True)
-        where = ("your Downloads folder" if not in_home
-                 else "the “Disk Images” folder in your home folder")
+        where = (
+            "your Downloads folder"
+            if not in_home
+            else "the “Disk Images” folder in your home folder"
+        )
         folder = os.path.basename(dest)
         if status == "complete":
-            text = (f"Done! Your image is in {where}, in “{folder}”.\n"
-                    "You can take the disk out and put in the next one.")
+            text = (
+                f"Done! Your image is in {where}, in “{folder}”.\n"
+                "You can take the disk out and put in the next one."
+            )
         elif status == "partial":
-            text = (f"Done, but part of this disk couldn't be read, so it may be damaged. "
-                    f"I saved everything I could in {where}, in “{folder}”.")
+            text = (
+                f"Done, but part of this disk couldn't be read, so it may be damaged. "
+                f"I saved everything I could in {where}, in “{folder}”."
+            )
         elif msg.get("hint") == "greaseweazle":
-            text = ("Your Greaseweazle is connected, but I couldn't read a disk through it. "
-                    "Check there's a disk in the floppy drive, and that the drive has power "
-                    "and is plugged into the Greaseweazle.")
+            text = (
+                "Your Greaseweazle is connected, but I couldn't read a disk through it. "
+                "Check there's a disk in the floppy drive, and that the drive has power "
+                "and is plugged into the Greaseweazle."
+            )
         else:
-            text = ("Sorry, I couldn't read this disk. You could try cleaning it gently, or "
-                    f"trying another drive. I put a problem report in {where} in case "
-                    "someone wants to look at it.")
+            text = (
+                "Sorry, I couldn't read this disk. You could try cleaning it gently, or "
+                f"trying another drive. I put a problem report in {where} in case "
+                "someone wants to look at it."
+            )
         self.idle(text)
         self.show_link(dest)
 
     def on_close(self):
         if self.busy and not self.job_done and self.launch:
-            if not messagebox.askyesno(APP_NAME, "The disk isn't finished yet. Stop and close?",
-                                       icon="warning"):
+            if not messagebox.askyesno(
+                APP_NAME, "The disk isn't finished yet. Stop and close?", icon="warning"
+            ):
                 return
             self.channel.send({"type": "cancel"})
             self.say("Stopping…")

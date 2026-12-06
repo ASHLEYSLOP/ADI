@@ -19,8 +19,18 @@ import time
 import traceback
 
 from adi import devices
-from adi.common import (IS_LINUX, IS_MAC, Cancelled, DiskGone, Target, UserError,
-                        default_base, os_description, safe_name, stamp)
+from adi.common import (
+    IS_LINUX,
+    IS_MAC,
+    Cancelled,
+    DiskGone,
+    Target,
+    UserError,
+    default_base,
+    os_description,
+    safe_name,
+    stamp,
+)
 from adi.methods import NO_INDEX_PATTERN, chain_for
 from adi.receipt import write_receipt
 
@@ -113,6 +123,7 @@ def orchestrate(job, methods):
             raise
         except Exception as e:
             from adi.methods import Outcome
+
             outcome = Outcome("failed", note=f"{type(e).__name__}: {e}")
         outcome.dir, outcome.method = out_dir, method
         attempts.append(outcome)
@@ -146,20 +157,29 @@ def finalize(job, best, attempts, started):
         for a in attempts:  # small text files the tools left behind (gw logs, maps)
             for entry in os.listdir(a.dir):
                 p = os.path.join(a.dir, entry)
-                if os.path.isfile(p) and os.path.getsize(p) < 2_000_000 and \
-                        entry.endswith((".txt", ".log", ".toc", ".cue")):
+                if (
+                    os.path.isfile(p)
+                    and os.path.getsize(p) < 2_000_000
+                    and entry.endswith((".txt", ".log", ".toc", ".cue"))
+                ):
                     shutil.copy2(p, os.path.join(logs, f"{a.method.id} {entry}"))
 
     job.send_status("Finishing up…", None)
     info = {
-        "target": job.target, "status": status, "problem": best is None,
-        "method": best.method.title if best else "", "description": best.description if best else "",
-        "bad_bytes": best.bad_bytes if best else 0, "started": started,
-        "finished": datetime.datetime.now(), "os": os_description(),
+        "target": job.target,
+        "status": status,
+        "problem": best is None,
+        "method": best.method.title if best else "",
+        "description": best.description if best else "",
+        "bad_bytes": best.bad_bytes if best else 0,
+        "started": started,
+        "finished": datetime.datetime.now(),
+        "os": os_description(),
         "attempts": [(a.method.title, a.status, a.note) for a in attempts],
     }
-    write_receipt(final, info,
-                  on_progress=lambda f: job.send_status(f"Finishing up… {int(f * 100)}%", f))
+    write_receipt(
+        final, info, on_progress=lambda f: job.send_status(f"Finishing up… {int(f * 100)}%", f)
+    )
     return status, final, name
 
 
@@ -213,8 +233,11 @@ def run_job(target, link, args):
             devices.eject(target)
         hand_over(work, args.uid, args.gid)
         result = {"type": "done", "status": status, "path": final, "name": name}
-        if not best and target.kind == "flux" and all(
-                NO_INDEX_PATTERN.search(a.note or "") for a in attempts):
+        if (
+            not best
+            and target.kind == "flux"
+            and all(NO_INDEX_PATTERN.search(a.note or "") for a in attempts)
+        ):
             result["hint"] = "greaseweazle"
         return result
     except BaseException:

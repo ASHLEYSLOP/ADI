@@ -10,8 +10,17 @@ import subprocess
 import sys
 import tempfile
 
-from adi.common import (APP_NAME, IS_MAC, IS_WIN, NO_WINDOW, VERSION, find_redumper,
-                        os_description, redumper_version, self_command)
+from adi.common import (
+    APP_NAME,
+    IS_MAC,
+    IS_WIN,
+    NO_WINDOW,
+    VERSION,
+    find_redumper,
+    os_description,
+    redumper_version,
+    self_command,
+)
 
 
 def self_test(args):
@@ -29,10 +38,12 @@ def self_test(args):
 
     def tk_check():
         import tkinter
+
         return f"Tk {tkinter.Tcl().eval('info patchlevel')}"
 
     def redumper_check():
         from adi.methods import prepare_redumper
+
         exe = find_redumper()
         if not exe:
             raise FileNotFoundError("redumper is not bundled")
@@ -44,9 +55,16 @@ def self_test(args):
         env = dict(os.environ)
         if IS_MAC:  # it must find its own libraries, not lean on the ones in macOS
             env["DYLD_FALLBACK_LIBRARY_PATH"] = work
-        p = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=60,
-                           stdin=subprocess.DEVNULL, creationflags=NO_WINDOW, env=env,
-                           errors="replace")
+        p = subprocess.run(
+            [exe, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            stdin=subprocess.DEVNULL,
+            creationflags=NO_WINDOW,
+            env=env,
+            errors="replace",
+        )
         said = (p.stdout + p.stderr).strip()
         if p.returncode != 0:
             raise RuntimeError(f"{exe} --version exited with {p.returncode}: {said[-300:]!r}")
@@ -54,16 +72,25 @@ def self_test(args):
 
     def scan_check():
         from adi import devices
+
         found = devices.scan()
-        return (f"{len(found.targets)} disk(s): {[t.describe() for t in found.targets]}; "
-                f"empty drives: {found.empty_drives}")
+        return (
+            f"{len(found.targets)} disk(s): {[t.describe() for t in found.targets]}; "
+            f"empty drives: {found.empty_drives}"
+        )
 
     def gw_check():
         import greaseweazle
+
         log = os.path.join(tempfile.mkdtemp(), "gw.txt")
-        subprocess.run(self_command("--gw", log, "read", "--help"), timeout=60,
-                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
+        subprocess.run(
+            self_command("--gw", log, "read", "--help"),
+            timeout=60,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=NO_WINDOW,
+        )
         with open(log, encoding="utf-8") as f:
             text = f.read()
         if "usage" not in text.lower():
@@ -73,6 +100,7 @@ def self_test(args):
     def copier_check():
         from adi.rawdev import PosixDevice
         from adi.rescue import rescue_copy
+
         folder = tempfile.mkdtemp()
         src, dst = os.path.join(folder, "src.img"), os.path.join(folder, "dst.img")
         data = random.Random(1).randbytes(1474560)

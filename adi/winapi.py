@@ -34,25 +34,54 @@ FSCTL_ALLOW_EXTENDED_DASD_IO = 0x00090083
 
 MEM_COMMIT, MEM_RESERVE, MEM_RELEASE, PAGE_READWRITE = 0x1000, 0x2000, 0x8000, 0x04
 
-k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
-                            wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+k32.CreateFileW.argtypes = [
+    wintypes.LPCWSTR,
+    wintypes.DWORD,
+    wintypes.DWORD,
+    wintypes.LPVOID,
+    wintypes.DWORD,
+    wintypes.DWORD,
+    wintypes.HANDLE,
+]
 k32.CreateFileW.restype = wintypes.HANDLE
-k32.DeviceIoControl.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
-                                wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
-                                wintypes.LPVOID]
+k32.DeviceIoControl.argtypes = [
+    wintypes.HANDLE,
+    wintypes.DWORD,
+    wintypes.LPVOID,
+    wintypes.DWORD,
+    wintypes.LPVOID,
+    wintypes.DWORD,
+    ctypes.POINTER(wintypes.DWORD),
+    wintypes.LPVOID,
+]
 k32.DeviceIoControl.restype = wintypes.BOOL
-k32.ReadFile.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
-                         ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID]
+k32.ReadFile.argtypes = [
+    wintypes.HANDLE,
+    wintypes.LPVOID,
+    wintypes.DWORD,
+    ctypes.POINTER(wintypes.DWORD),
+    wintypes.LPVOID,
+]
 k32.ReadFile.restype = wintypes.BOOL
 k32.CloseHandle.argtypes = [wintypes.HANDLE]
 k32.GetDriveTypeW.argtypes = [wintypes.LPCWSTR]
 k32.GetLogicalDrives.restype = wintypes.DWORD
-k32.GetVolumeInformationW.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD,
-                                      wintypes.LPVOID, wintypes.LPVOID, wintypes.LPVOID,
-                                      wintypes.LPWSTR, wintypes.DWORD]
-k32.GetDiskFreeSpaceExW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_ulonglong),
-                                    ctypes.POINTER(ctypes.c_ulonglong),
-                                    ctypes.POINTER(ctypes.c_ulonglong)]
+k32.GetVolumeInformationW.argtypes = [
+    wintypes.LPCWSTR,
+    wintypes.LPWSTR,
+    wintypes.DWORD,
+    wintypes.LPVOID,
+    wintypes.LPVOID,
+    wintypes.LPVOID,
+    wintypes.LPWSTR,
+    wintypes.DWORD,
+]
+k32.GetDiskFreeSpaceExW.argtypes = [
+    wintypes.LPCWSTR,
+    ctypes.POINTER(ctypes.c_ulonglong),
+    ctypes.POINTER(ctypes.c_ulonglong),
+    ctypes.POINTER(ctypes.c_ulonglong),
+]
 k32.VirtualAlloc.argtypes = [wintypes.LPVOID, ctypes.c_size_t, wintypes.DWORD, wintypes.DWORD]
 k32.VirtualAlloc.restype = wintypes.LPVOID
 k32.VirtualFree.argtypes = [wintypes.LPVOID, ctypes.c_size_t, wintypes.DWORD]
@@ -64,9 +93,13 @@ k32.SetErrorMode.restype = wintypes.UINT
 
 
 class OVERLAPPED(ctypes.Structure):
-    _fields_ = [("Internal", ctypes.c_size_t), ("InternalHigh", ctypes.c_size_t),
-                ("Offset", wintypes.DWORD), ("OffsetHigh", wintypes.DWORD),
-                ("hEvent", wintypes.HANDLE)]
+    _fields_ = [
+        ("Internal", ctypes.c_size_t),
+        ("InternalHigh", ctypes.c_size_t),
+        ("Offset", wintypes.DWORD),
+        ("OffsetHigh", wintypes.DWORD),
+        ("hEvent", wintypes.HANDLE),
+    ]
 
 
 def _err(what):
@@ -82,8 +115,9 @@ def quiet_errors():
 
 
 def open_handle(path, access):
-    h = k32.CreateFileW(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE, None,
-                        OPEN_EXISTING, 0, None)
+    h = k32.CreateFileW(
+        path, access, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, 0, None
+    )
     if h in (None, INVALID_HANDLE):
         return None
     return h
@@ -94,11 +128,12 @@ def ioctl(h, code, inbuf=None, outsize=0):
     out = ctypes.create_string_buffer(outsize) if outsize else None
     got = wintypes.DWORD(0)
     inp = ctypes.create_string_buffer(inbuf, len(inbuf)) if inbuf else None
-    ok = k32.DeviceIoControl(h, code, inp, len(inbuf) if inbuf else 0,
-                             out, outsize, ctypes.byref(got), None)
+    ok = k32.DeviceIoControl(
+        h, code, inp, len(inbuf) if inbuf else 0, out, outsize, ctypes.byref(got), None
+    )
     if not ok:
         return None
-    return out.raw[:got.value] if out is not None else b""
+    return out.raw[: got.value] if out is not None else b""
 
 
 def device_number(h):
@@ -120,12 +155,16 @@ def device_properties(h):
         if not offset or offset >= len(out):
             return ""
         end = out.find(b"\0", offset)
-        return out[offset:end if end >= 0 else None].decode("ascii", "replace").strip()
+        return out[offset : end if end >= 0 else None].decode("ascii", "replace").strip()
 
     removable = out[10] != 0
     vendor_off, product_off, rev_off = struct.unpack_from("<III", out, 12)
-    return {"vendor": text(vendor_off), "product": text(product_off),
-            "revision": text(rev_off), "removable": removable}
+    return {
+        "vendor": text(vendor_off),
+        "product": text(product_off),
+        "revision": text(rev_off),
+        "removable": removable,
+    }
 
 
 def volume_label(letter):
@@ -154,9 +193,18 @@ def list_drives():
         dtype = k32.GetDriveTypeW(letter + "\\")
         if dtype not in (DRIVE_REMOVABLE, DRIVE_CDROM):
             continue
-        info = {"letter": letter, "cdrom": dtype == DRIVE_CDROM, "present": False,
-                "devtype": None, "devnum": None, "vendor": "", "product": "",
-                "label": "", "size": 0, "physical_ok": False}
+        info = {
+            "letter": letter,
+            "cdrom": dtype == DRIVE_CDROM,
+            "present": False,
+            "devtype": None,
+            "devnum": None,
+            "vendor": "",
+            "product": "",
+            "label": "",
+            "size": 0,
+            "physical_ok": False,
+        }
         h = open_handle("\\\\.\\" + letter, FILE_READ_ATTRIBUTES)
         if h:
             try:
@@ -172,8 +220,9 @@ def list_drives():
         if info["present"]:
             info["label"] = volume_label(letter)
             info["size"] = volume_size(letter)
-            info["physical_ok"] = (not info["cdrom"] and letter not in ("A:", "B:")
-                                   and _physical_drive_matches(info))
+            info["physical_ok"] = (
+                not info["cdrom"] and letter not in ("A:", "B:") and _physical_drive_matches(info)
+            )
         drives.append(info)
     return drives
 
@@ -193,8 +242,13 @@ def _physical_drive_matches(info):
     try:
         props = device_properties(h)
         dn = device_number(h)
-        return bool(props and props["removable"] and props["product"] == info["product"]
-                    and dn and dn[1] == info["devnum"])
+        return bool(
+            props
+            and props["removable"]
+            and props["product"] == info["product"]
+            and dn
+            and dn[1] == info["devnum"]
+        )
     finally:
         k32.CloseHandle(h)
 
@@ -269,17 +323,29 @@ def eject(letter):
 
 
 class GUID(ctypes.Structure):
-    _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD),
-                ("Data3", wintypes.WORD), ("Data4", ctypes.c_ubyte * 8)]
+    _fields_ = [
+        ("Data1", wintypes.DWORD),
+        ("Data2", wintypes.WORD),
+        ("Data3", wintypes.WORD),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
 
 
 def downloads_folder():
     # FOLDERID_Downloads {374DE290-123F-4565-9164-39C4925E467B}
-    guid = GUID(0x374DE290, 0x123F, 0x4565,
-                (ctypes.c_ubyte * 8)(0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7B))
+    guid = GUID(
+        0x374DE290,
+        0x123F,
+        0x4565,
+        (ctypes.c_ubyte * 8)(0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7B),
+    )
     path = ctypes.c_wchar_p()
-    shell32.SHGetKnownFolderPath.argtypes = [ctypes.POINTER(GUID), wintypes.DWORD,
-                                             wintypes.HANDLE, ctypes.POINTER(ctypes.c_wchar_p)]
+    shell32.SHGetKnownFolderPath.argtypes = [
+        ctypes.POINTER(GUID),
+        wintypes.DWORD,
+        wintypes.HANDLE,
+        ctypes.POINTER(ctypes.c_wchar_p),
+    ]
     if shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(path)) != 0:
         raise OSError("no Downloads folder")
     try:
@@ -296,13 +362,23 @@ def is_elevated():
 
 
 class SHELLEXECUTEINFOW(ctypes.Structure):
-    _fields_ = [("cbSize", wintypes.DWORD), ("fMask", wintypes.ULONG), ("hwnd", wintypes.HWND),
-                ("lpVerb", wintypes.LPCWSTR), ("lpFile", wintypes.LPCWSTR),
-                ("lpParameters", wintypes.LPCWSTR), ("lpDirectory", wintypes.LPCWSTR),
-                ("nShow", ctypes.c_int), ("hInstApp", wintypes.HINSTANCE),
-                ("lpIDList", wintypes.LPVOID), ("lpClass", wintypes.LPCWSTR),
-                ("hkeyClass", wintypes.HKEY), ("dwHotKey", wintypes.DWORD),
-                ("hIconOrMonitor", wintypes.HANDLE), ("hProcess", wintypes.HANDLE)]
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("fMask", wintypes.ULONG),
+        ("hwnd", wintypes.HWND),
+        ("lpVerb", wintypes.LPCWSTR),
+        ("lpFile", wintypes.LPCWSTR),
+        ("lpParameters", wintypes.LPCWSTR),
+        ("lpDirectory", wintypes.LPCWSTR),
+        ("nShow", ctypes.c_int),
+        ("hInstApp", wintypes.HINSTANCE),
+        ("lpIDList", wintypes.LPVOID),
+        ("lpClass", wintypes.LPCWSTR),
+        ("hkeyClass", wintypes.HKEY),
+        ("dwHotKey", wintypes.DWORD),
+        ("hIconOrMonitor", wintypes.HANDLE),
+        ("hProcess", wintypes.HANDLE),
+    ]
 
 
 class ElevatedProcess:

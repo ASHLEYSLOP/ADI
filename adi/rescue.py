@@ -60,11 +60,15 @@ def write_bad_sector_map(path, result, device_path):
     with open(path, "w", encoding="utf-8") as f:
         f.write(f"Unreadable sectors on {device_path}\n")
         f.write(f"Sector size: {result.sector_size} bytes; {result.sectors:,} sectors in all.\n")
-        f.write(f"{len(result.bad):,} sectors could not be read and are filled with zeros "
-                f"in the image.\n\nFirst-last sector (counting from 0), byte offset:\n")
+        f.write(
+            f"{len(result.bad):,} sectors could not be read and are filled with zeros "
+            f"in the image.\n\nFirst-last sector (counting from 0), byte offset:\n"
+        )
         for a, b in bad_ranges(result.bad):
-            f.write(f"  {a}-{b}  (offset {a * result.sector_size:#x}, "
-                    f"{(b - a + 1) * result.sector_size} bytes)\n")
+            f.write(
+                f"  {a}-{b}  (offset {a * result.sector_size:#x}, "
+                f"{(b - a + 1) * result.sector_size} bytes)\n"
+            )
 
 
 def _read(dev, offset, length):
@@ -85,8 +89,9 @@ def _read(dev, offset, length):
             time.sleep(RETRY_PAUSE_SECONDS)
 
 
-def rescue_copy(dev, out_path, on_progress=None, check_cancel=None,
-                chunk_bytes=64 * 1024, retries=3):
+def rescue_copy(
+    dev, out_path, on_progress=None, check_cancel=None, chunk_bytes=64 * 1024, retries=3
+):
     """Copies `dev` (with .size, .sector_size and .read_at) into the file `out_path`."""
     ss = dev.sector_size
     total = dev.size // ss

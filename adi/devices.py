@@ -10,14 +10,13 @@ import plistlib
 import subprocess
 from dataclasses import dataclass, field
 
-from adi.common import (IS_LINUX, IS_MAC, IS_WIN, Target, UserError, friendly_kind,
-                        run_quiet)
+from adi.common import IS_LINUX, IS_MAC, IS_WIN, Target, UserError, friendly_kind, run_quiet
 
 
 @dataclass
 class Scan:
     targets: list = field(default_factory=list)
-    empty_drives: list = field(default_factory=list)   # "CD drive", "floppy drive"
+    empty_drives: list = field(default_factory=list)  # "CD drive", "floppy drive"
     greaseweazle: bool = False
 
 
@@ -33,8 +32,9 @@ def scan(allow_virtual=False):
     finally:
         for port in find_greaseweazles():
             result.greaseweazle = True
-            result.targets.append(Target(kind="flux", id=port, name=friendly_kind("flux"),
-                                         model="Greaseweazle"))
+            result.targets.append(
+                Target(kind="flux", id=port, name=friendly_kind("flux"), model="Greaseweazle")
+            )
     return result
 
 
@@ -50,6 +50,7 @@ def revalidate(target, allow_virtual=False):
 
 # ---------------------------------------------------------------- Greaseweazle
 
+
 def find_greaseweazles():
     try:
         from serial.tools.list_ports import comports
@@ -58,17 +59,24 @@ def find_greaseweazles():
     ports = []
     for p in comports():
         product = (p.product or "").lower()
-        is_gw = ((p.vid == 0x1209 and p.pid == 0x4D69)
-                 or (p.manufacturer or "") == "Keir Fraser"
-                 or "greaseweazle" in product or "gw-compat" in product
-                 or (p.vid == 0x1209 and p.pid == 0x0001
-                     and (p.serial_number or "").upper().startswith("GW")))
+        is_gw = (
+            (p.vid == 0x1209 and p.pid == 0x4D69)
+            or (p.manufacturer or "") == "Keir Fraser"
+            or "greaseweazle" in product
+            or "gw-compat" in product
+            or (
+                p.vid == 0x1209
+                and p.pid == 0x0001
+                and (p.serial_number or "").upper().startswith("GW")
+            )
+        )
         if is_gw:
             ports.append(p.device)
     return ports
 
 
 # ---------------------------------------------------------------- macOS
+
 
 def _plist(cmd):
     try:
@@ -86,7 +94,9 @@ def _scan_mac(result, allow_virtual):
         info = _plist(["diskutil", "info", "-plist", disk])
         if not info:
             continue
-        virtual = info.get("VirtualOrPhysical") == "Virtual" or info.get("BusProtocol") == "Disk Image"
+        virtual = (
+            info.get("VirtualOrPhysical") == "Virtual" or info.get("BusProtocol") == "Disk Image"
+        )
         optical = bool(info.get("OpticalDeviceType") or info.get("OpticalMediaType"))
         removable = bool(info.get("RemovableMedia") or info.get("Removable"))
         if virtual and not (allow_virtual and info.get("BusProtocol") == "Disk Image"):
@@ -105,9 +115,17 @@ def _scan_mac(result, allow_virtual):
                     label = part["VolumeName"]
                     break
         kind = "optical" if optical else "removable"
-        result.targets.append(Target(kind=kind, id=disk, name=friendly_kind(kind, size, model),
-                                     model=model, label=label, size=size,
-                                     extra={"virtual": virtual}))
+        result.targets.append(
+            Target(
+                kind=kind,
+                id=disk,
+                name=friendly_kind(kind, size, model),
+                model=model,
+                label=label,
+                size=size,
+                extra={"virtual": virtual},
+            )
+        )
     if not found_optical:
         code, out = run_quiet(["drutil", "status"], timeout=10)
         if code == 0 and "No Media" in out:
@@ -122,8 +140,10 @@ def _prepare_mac(target):
 
 # ---------------------------------------------------------------- Windows
 
+
 def _scan_windows(result):
     from adi import winapi
+
     for d in winapi.list_drives():
         floppy_letter = d["letter"] in ("A:", "B:")
         if not d["present"]:
@@ -139,17 +159,34 @@ def _scan_windows(result):
         if floppy_letter and kind == "removable":
             name = "Floppy disk"
         # One entry per physical card or Zip disk, even if it has several letters.
-        if kind == "removable" and d["physical_ok"] and any(
+        if (
+            kind == "removable"
+            and d["physical_ok"]
+            and any(
                 t.extra.get("devnum") == d["devnum"] and t.extra.get("physical_ok")
-                for t in result.targets):
+                for t in result.targets
+            )
+        ):
             continue
-        result.targets.append(Target(kind=kind, id=d["letter"], name=name, model=model,
-                                     label=d["label"], size=size,
-                                     extra={"devnum": d["devnum"], "devtype": d["devtype"],
-                                            "physical_ok": d["physical_ok"]}))
+        result.targets.append(
+            Target(
+                kind=kind,
+                id=d["letter"],
+                name=name,
+                model=model,
+                label=d["label"],
+                size=size,
+                extra={
+                    "devnum": d["devnum"],
+                    "devtype": d["devtype"],
+                    "physical_ok": d["physical_ok"],
+                },
+            )
+        )
 
 
 # ---------------------------------------------------------------- Linux
+
 
 def _lsblk():
     code, out = run_quiet(["lsblk", "-J", "-b", "-o", "NAME,TYPE,RM,SIZE,MODEL,LABEL,MOUNTPOINT"])
@@ -179,6 +216,7 @@ def _no_disc(path):
         return False
     try:
         import fcntl
+
         CDROM_DRIVE_STATUS, CDSL_CURRENT = 0x5326, 0x7FFFFFFF
         CDS_NO_DISC, CDS_TRAY_OPEN = 1, 2
         return fcntl.ioctl(fd, CDROM_DRIVE_STATUS, CDSL_CURRENT) in (CDS_NO_DISC, CDS_TRAY_OPEN)
@@ -203,10 +241,18 @@ def _scan_linux(result):
             continue
         model = (d.get("model") or "").strip()
         label = d.get("label") or next(
-            (c.get("label") for c in d.get("children", []) if c.get("label")), "")
-        result.targets.append(Target(kind=kind, id="/dev/" + d["name"],
-                                     name=friendly_kind(kind, size, model),
-                                     model=model, label=label or "", size=size))
+            (c.get("label") for c in d.get("children", []) if c.get("label")), ""
+        )
+        result.targets.append(
+            Target(
+                kind=kind,
+                id="/dev/" + d["name"],
+                name=friendly_kind(kind, size, model),
+                model=model,
+                label=label or "",
+                size=size,
+            )
+        )
 
 
 def _prepare_linux(target):
@@ -220,6 +266,7 @@ def _prepare_linux(target):
 
 
 # ---------------------------------------------------------------- shared
+
 
 def prepare(target):
     """Unmounts the disk so nothing else touches it while we read it."""
@@ -241,6 +288,7 @@ def eject(target):
     elif IS_WIN and target.kind == "optical":
         try:
             from adi import winapi
+
             winapi.eject(target.id)
         except Exception:
             pass
