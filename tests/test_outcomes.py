@@ -99,12 +99,25 @@ def test_gw_exit_0_with_a_file_is_complete(tmp_path, monkeypatch):
     )
 
 
-def test_gw_today_ignores_command_failed_in_the_log_when_exit_is_0(tmp_path, monkeypatch):
-    # gw prints "Command Failed" and still exits 0 after hardware errors. Today only the
-    # exit code and the file are checked, so this counts as complete.
-    log = "T0.0: Raw Flux (1 revs)\nCommand Failed: GetFluxStatus: No Index\n"
-    outcome, _, _ = run_gw(tmp_path, monkeypatch, gw_step(0, b"SCP", log))
-    assert outcome.status == "complete" and outcome.note == ""
+def test_gw_hardware_error_deletes_the_image_file(tmp_path):
+    # gw v1.23 prints "Command Failed" and still exits 0 after No Index, Track 0 not
+    # found or No Unit. ADI relies on what gw does then: its image's __exit__ deletes
+    # the file (image/image.py:64-76), so ADI finds no .scp and calls the read failed.
+    # This test fails if a Greaseweazle upgrade stops doing that.
+    from greaseweazle.image.scp import SCP
+    from greaseweazle.usb import Ack, Cmd, CmdError
+
+    path = tmp_path / "GAME.scp"
+    with pytest.raises(CmdError):
+        with SCP.to_file(str(path), None, False, {}):
+            raise CmdError((Cmd.GetFluxStatus,), Ack.NoIndex)
+    assert not path.exists()
+
+
+def test_gw_command_failed_with_exit_0_and_no_file_is_failed(tmp_path, monkeypatch):
+    log = "T0.0: Raw Flux (3 revs)\nCommand Failed: GetFluxStatus: No Index\n"
+    outcome, _, _ = run_gw(tmp_path, monkeypatch, gw_step(0, None, log))
+    assert outcome.status == "failed" and outcome.note == "Command Failed: GetFluxStatus: No Index"
 
 
 def test_gw_error_exit_with_a_file_is_partial_with_an_unknown_amount(tmp_path, monkeypatch):
