@@ -28,7 +28,7 @@ def gradient(size, top, bottom):
         t = y / max(size[1] - 1, 1)
         d.line(
             [(0, y), (size[0], y)],
-            fill=tuple(int(a + (b - a) * t) for a, b in zip(top, bottom)) + (255,),
+            fill=tuple(int(a + (b - a) * t) for a, b in zip(top, bottom, strict=True)) + (255,),
         )
     return img
 

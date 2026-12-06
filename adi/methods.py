@@ -167,9 +167,9 @@ def last_lines(path, count=3, pattern=None):
             text = f.read()
     except OSError:
         return ""
-    lines = [l.strip() for l in re.split(r"[\r\n]", text) if l.strip()]
+    lines = [line.strip() for line in re.split(r"[\r\n]", text) if line.strip()]
     if pattern:
-        lines = [l for l in lines if re.search(pattern, l, re.I)] or lines
+        lines = [line for line in lines if re.search(pattern, line, re.I)] or lines
     return " / ".join(lines[-count:])[:500]
 
 
@@ -182,7 +182,7 @@ def percent_parser(job, regex, scale=100.0):
     return parse
 
 
-# ---------------------------------------------------------------- redumper (CD/DVD)
+# ---------------------------------------------------------------- redumper: CDs and DVDs
 
 
 def prepare_redumper(work):
@@ -506,7 +506,7 @@ class Ddrescue(Method):
 def _ddrescue_bad_bytes(mapfile):
     try:
         with open(mapfile, encoding="utf-8", errors="replace") as f:
-            lines = [l.split() for l in f if l.strip() and not l.startswith("#")]
+            lines = [line.split() for line in f if line.strip() and not line.startswith("#")]
     except OSError:
         return None
     bad = 0
@@ -559,7 +559,7 @@ class DdCopy(Method):
         )
 
 
-# ---------------------------------------------------------------- Greaseweazle (flux)
+# ---------------------------------------------------------------- Greaseweazle: flux
 
 
 class GreaseweazleRead(Method):
