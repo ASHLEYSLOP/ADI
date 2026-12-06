@@ -43,6 +43,7 @@ STOPPED = {
     "cancelled": "CANCELLED. You stopped ADI before it finished.",
     "gone": "CANCELLED. The disk was taken out, or the drive stopped answering, "
     "before ADI finished.",
+    "error": "CANCELLED. Something went wrong before ADI finished ({error}).",
 }
 
 
@@ -54,7 +55,8 @@ def field(name, text):
 def write_receipt(folder, info, on_progress=None):
     """`info` keys: target, status, method, description, bad_bytes, started, finished,
     os, attempts (list of (title, status, note, stopped)), problem (bool), and if ADI
-    was stopped, stopped (a STOPPED key) and missing (what the image lacks, or "")."""
+    was stopped, stopped (a STOPPED key), error (for "error") and missing (what the
+    image lacks, or "")."""
     files = list_files(folder)
     total = sum(os.path.getsize(full) for _, full in files) or 1
     done = [0]
@@ -88,7 +90,7 @@ def write_receipt(folder, info, on_progress=None):
         lines.append(f"Made with:     {info['method']}")
         lines.append(f"Image type:    {info['description']}")
         if info.get("stopped"):
-            lines += field("Result:", STOPPED[info["stopped"]])
+            lines += field("Result:", STOPPED[info["stopped"]].format(error=info.get("error")))
             lines += field("Missing:", info.get("missing") or unread(info, t))
         elif info["status"] == Status.COMPLETE and t.kind == "flux":
             # A flux image is the raw magnetic signal. Nothing has turned it into sectors

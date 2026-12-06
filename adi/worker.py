@@ -22,7 +22,9 @@ import traceback
 
 from adi import devices, logs
 from adi.common import (
+    APP_NAME,
     IS_WIN,
+    VERSION,
     Cancelled,
     DiskGone,
     Status,
@@ -35,7 +37,7 @@ from adi.common import (
     work_parent,
 )
 from adi.methods import Outcome, chain_for
-from adi.receipt import write_receipt
+from adi.receipt import RECEIPT_NAME, write_receipt
 
 log = logging.getLogger(__name__)
 
@@ -169,26 +171,31 @@ UNKNOWN_MISSING = "How much of the disk wasn't read isn't known."
 REPORT_FILE_LIMIT = 2_000_000
 
 
-def finalize(job, best, attempts, started, stopped=None):
+def final_name(job, best, started, stopped=None):
+    if best and stopped:
+        return f"{job.base} {stamp(started)} CANCELLED"
+    if best:
+        incomplete = " INCOMPLETE" if best.status == Status.PARTIAL else ""
+        return f"{job.base} {stamp(started)}{incomplete}"
+    return f"Problem report {stamp(started)}"
+
+
+def finalize(job, best, attempts, started, stopped=None, error=None):
     """Builds the finished folder (or a problem report) inside the work folder.
 
-    `stopped` says why it ended early ("cancelled" or "gone"), if it did.
+    `stopped` says why it ended early ("cancelled", "gone", or "error" with the
+    `error`), if it did. It can be run again on a folder it didn't finish.
     """
     status = best.status if best else Status.FAILED
-    if best and stopped:
-        name = f"{job.base} {stamp(started)} CANCELLED"
-    elif best:
-        name = f"{job.base} {stamp(started)}" + (" INCOMPLETE" if status == Status.PARTIAL else "")
-    else:
-        name = f"Problem report {stamp(started)}"
+    name = final_name(job, best, started, stopped)
     final = os.path.join(job.work, name)
-    os.makedirs(final)
+    os.makedirs(final, exist_ok=True)
 
     if best:
         for entry in os.listdir(best.dir):
             shutil.move(os.path.join(best.dir, entry), final)
         for other in attempts:
-            if other is not best and other.status == Status.PARTIAL:
+            if other is not best and other.status == Status.PARTIAL and os.path.isdir(other.dir):
                 os.makedirs(os.path.join(final, "Other attempts"), exist_ok=True)
                 shutil.move(other.dir, os.path.join(final, "Other attempts", other.method.title))
     else:
@@ -217,12 +224,43 @@ def finalize(job, best, attempts, started, stopped=None):
         "os": os_description(),
         "attempts": [(a.method.title, a.status, a.note, a.stopped) for a in attempts],
         "stopped": stopped,
+        "error": f"{type(error).__name__}: {error}" if error else "",
         "missing": (best.missing or UNKNOWN_MISSING) if best and best.stopped else "",
     }
     write_receipt(
         final, info, on_progress=lambda f: job.send_status(f"Finishing up… {int(f * 100)}%", f)
     )
     return status, final, name
+
+
+def finish_after_error(job, best, attempts, started, stopped, error):
+    """Keeps what was read after building its folder went wrong (say, the disk filled
+    up while the receipt was written): the folder becomes a CANCELLED one, with as
+    much of a receipt as can be written. Returns what finalize() does, or None if
+    not even a folder could be made.
+    """
+    half_built = os.path.join(job.work, final_name(job, best, started, stopped))
+    name = final_name(job, best, started, "error")
+    final = os.path.join(job.work, name)
+    try:
+        if os.path.isdir(half_built) and half_built != final:
+            os.rename(half_built, final)
+        return finalize(job, best, attempts, started, "error", error)
+    except Exception as again:
+        log.exception("couldn't finish the folder after an error either")
+        if not os.path.isdir(final) or os.listdir(best.dir):
+            return None  # the image isn't all in the folder
+        errors = dict.fromkeys(f"  {type(e).__name__}: {e}\n" for e in (error, again))
+        try:  # the full receipt is what failed, so a short one
+            with open(os.path.join(final, RECEIPT_NAME), "w", encoding="utf-8") as f:
+                f.write(
+                    f"{APP_NAME} {VERSION}\n\nSomething went wrong while ADI was finishing this "
+                    f"image, so it couldn't finish this receipt:\n{''.join(errors)}\n"
+                    "The image may be incomplete, and it hasn't been checked.\n"
+                )
+        except OSError:
+            pass
+        return best.status, final, name
 
 
 def make_work_dir(requested_parent):
@@ -298,18 +336,31 @@ def run_job(target, link, args):
         methods = chain_for(target)
         if not methods:
             raise UserError("no_method", target.kind)
-        stopped = None
+        stopped = error = None
         try:
             best, attempts = orchestrate(job, methods)
-        except (Cancelled, DiskGone) as stop:
+        except Exception as e:
             best, attempts = best_of(job.attempts), job.attempts
             if best is None:
                 raise  # nothing was read, so there's nothing to keep
-            stopped = "cancelled" if isinstance(stop, Cancelled) else "gone"
+            if isinstance(e, (Cancelled, DiskGone)):
+                stopped = "cancelled" if isinstance(e, Cancelled) else "gone"
+            else:
+                log.exception("something went wrong after reading started")
+                stopped, error = "error", e
             log.info("stopped (%s), so keeping what was read", stopped)
         log.info("finishing up")
         logs.stop(log_file)  # the copy in a problem report ends here
-        status, final, name = finalize(job, best, attempts, started, stopped)
+        try:
+            status, final, name = finalize(job, best, attempts, started, stopped, error)
+        except Exception as e:
+            if best is None:
+                raise  # a problem report: nothing was read
+            kept = finish_after_error(job, best, attempts, started, stopped, e)
+            if kept is None:  # leave everything where it is, for the person to rescue
+                hand_over(work, args.uid, args.gid)
+                return {"type": "error", "code": "kept", "detail": work}
+            (status, final, name), stopped = kept, "error"
         for leftover in ("_attempts", "_tools", "_logs"):
             shutil.rmtree(os.path.join(work, leftover), ignore_errors=True)
         if best and not stopped:  # a stopped disk stays in, to try again

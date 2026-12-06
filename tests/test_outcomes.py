@@ -776,3 +776,87 @@ so deleted files and unused space are included.
 """
     with open(path, "rb") as f:
         assert f.read() == expected.replace("\n", "\r\n").encode()
+
+
+def fails_once(real, error):
+    """`real`, except that its first call raises `error`."""
+    calls = []
+
+    def wrapper(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise error
+        return real(*args, **kwargs)
+
+    return wrapper
+
+
+def test_an_error_while_finishing_keeps_what_was_read_as_cancelled(worker_env, monkeypatch):
+    work, ejected, _ = worker_env
+    chain = [Writes("first", Outcome("partial", bad_bytes=512))]
+    monkeypatch.setattr(worker, "chain_for", lambda target: chain)
+    full = OSError(28, "No space left on device")
+    monkeypatch.setattr(worker, "write_receipt", fails_once(worker.write_receipt, full))
+    result = run_job(ZIP, FakeLink(), ARGS)
+    assert result["stopped"] == "error" and result["name"].endswith(" CANCELLED")
+    assert sorted(os.listdir(work)) == [result["name"]]  # the half-built folder was renamed
+    assert sorted(os.listdir(work / result["name"])) == [RECEIPT_NAME, "first.img"]
+    receipt = receipt_of(work, result)
+    assert "Something went wrong before ADI finished" in receipt and "No space left" in receipt
+    assert ejected == []
+
+
+def test_when_no_receipt_can_be_written_a_short_one_says_so(worker_env, monkeypatch):
+    work, _, _ = worker_env
+    chain = [Writes("first", Outcome("partial", bad_bytes=512))]
+    monkeypatch.setattr(worker, "chain_for", lambda target: chain)
+
+    def broken(folder, info, on_progress=None):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(worker, "write_receipt", broken)
+    result = run_job(ZIP, FakeLink(), ARGS)
+    assert sorted(os.listdir(work / result["name"])) == [RECEIPT_NAME, "first.img"]
+    receipt = receipt_of(work, result)
+    assert "couldn't finish this receipt" in receipt and "Input/output error" in receipt
+
+
+def test_an_error_after_reading_started_keeps_what_was_read(worker_env, monkeypatch):
+    work, _, _ = worker_env
+
+    class Broken(Scripted):
+        def stopped(self, job, out):
+            raise RuntimeError("a bug")
+
+    chain = [Writes("first", Outcome("partial", bad_bytes=512)), Broken("second", Cancelled())]
+    monkeypatch.setattr(worker, "chain_for", lambda target: chain)
+    result = run_job(ZIP, FakeLink(), ARGS)
+    assert result["stopped"] == "error" and "first.img" in os.listdir(work / result["name"])
+    assert "RuntimeError: a bug" in receipt_of(work, result)
+
+
+def test_if_no_folder_can_be_made_everything_read_is_left_where_it_is(worker_env, monkeypatch):
+    work, _, _ = worker_env
+    chain = [Writes("first", Outcome("partial", bad_bytes=512))]
+    monkeypatch.setattr(worker, "chain_for", lambda target: chain)
+
+    def broken(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(worker, "finalize", broken)
+    result = run_job(ZIP, FakeLink(), ARGS)
+    assert result == {"type": "error", "code": "kept", "detail": str(work)}
+    assert (work / "_attempts" / "1 first" / "first.img").exists()
+
+
+def test_an_error_before_anything_was_read_keeps_nothing(worker_env, monkeypatch):
+    work, _, _ = worker_env
+
+    class Broken(Scripted):
+        def stopped(self, job, out):
+            raise RuntimeError("a bug")
+
+    monkeypatch.setattr(worker, "chain_for", lambda target: [Broken("only", Cancelled())])
+    with pytest.raises(RuntimeError):
+        run_job(ZIP, FakeLink(), ARGS)
+    assert not work.exists()

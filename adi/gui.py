@@ -62,6 +62,8 @@ TEXT = {
     "changed": "The disk in the drive isn't the one you picked, so I left it alone. "
     "Click Make Image to look again.",
     "crash": "Something went wrong on my end. Please click Make Image to try again.",
+    "kept": "Something went wrong before I finished. Everything I'd read is in {path}. "
+    "Copy it somewhere else soon: that folder gets cleared out.",
     "no_method": "I don't have a way to read this kind of disk on this computer.",
     "stopped": "Stopped. Click Make Image to start again.",
     "tip": "Tip: write-protect floppies first. On a 3½-inch disk, slide the little tab "
@@ -585,6 +587,8 @@ class App:
             log.error("the worker stopped with %r: %s", code, msg.get("detail", ""))
             if code == "space":
                 self.idle(TEXT["space"].format(need=human_size(int(msg.get("detail") or 0))))
+            elif code == "kept":
+                self.idle(TEXT["kept"].format(path=msg.get("detail")))
             else:
                 self.idle(TEXT.get(code, TEXT["crash"]))
         elif kind == "cancelled":
@@ -692,6 +696,11 @@ def result_text(status, hint, dest, in_home, stopped=None):
         return (
             f"Stopped. I saved what I'd read so far in {where}, in “{folder}”. "
             "Its receipt says what's missing."
+        )
+    if stopped == "error":
+        return (
+            f"Something went wrong before I finished, but I saved what I'd read in {where}, "
+            f"in “{folder}”."
         )
     if stopped:  # the disk went away
         return (

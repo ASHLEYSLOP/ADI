@@ -273,3 +273,18 @@ def test_a_stopped_result_says_what_was_kept_and_where(homes, stopped, start):
     )
     assert said[-1].startswith(start) and "“GAME 2026-12-03 14-22 CANCELLED”" in said[-1]
     assert "receipt says what's missing" in said[-1] and shown
+
+
+def test_an_error_after_reading_says_what_was_kept(homes):
+    temp, _ = homes
+    path = result_folder(temp, "GAME 2026-12-03 14-22 CANCELLED")
+    said, _ = finish(
+        {"path": path, "name": os.path.basename(path), "status": "partial", "stopped": "error"}
+    )
+    assert said[-1].startswith("Something went wrong before I finished, but I saved")
+
+
+def test_when_nothing_could_be_moved_the_window_says_where_it_all_is():
+    window = Window()
+    window.handle({"type": "error", "code": "kept", "detail": "/private/tmp/ADI-x1", "gen": 1})
+    assert "Everything I'd read is in /private/tmp/ADI-x1." in window.said[-1]
