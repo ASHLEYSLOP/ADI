@@ -44,8 +44,8 @@ If you have more than one disk in, ADI asks which one. If something's wrong it s
 
 ## What you get
 Each folder has the image and **About this image.txt**: the disk, the drive, the date, which method
-made the image, whether every part of the disk could be read, and checksums (CRC32, MD5, SHA-1) for
-every file.
+made the image, whether every part of the disk could be read, and checksums (CRC32, MD5, SHA-1 and
+SHA-256) for every file.
 
 | Disk | Image |
 |---|---|

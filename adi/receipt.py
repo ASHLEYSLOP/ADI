@@ -13,6 +13,7 @@ RECEIPT_NAME = "About this image.txt"
 def hash_file(path, on_bytes=None):
     md5 = hashlib.md5(usedforsecurity=False)
     sha1 = hashlib.sha1(usedforsecurity=False)
+    sha256 = hashlib.sha256()
     crc = 0
     with open(path, "rb") as f:
         while True:
@@ -21,10 +22,16 @@ def hash_file(path, on_bytes=None):
                 break
             md5.update(chunk)
             sha1.update(chunk)
+            sha256.update(chunk)
             crc = zlib.crc32(chunk, crc)
             if on_bytes:
                 on_bytes(len(chunk))
-    return {"crc32": f"{crc & 0xFFFFFFFF:08x}", "md5": md5.hexdigest(), "sha1": sha1.hexdigest()}
+    return {
+        "crc32": f"{crc & 0xFFFFFFFF:08x}",
+        "md5": md5.hexdigest(),
+        "sha1": sha1.hexdigest(),
+        "sha256": sha256.hexdigest(),
+    }
 
 
 def list_files(folder):
@@ -134,6 +141,7 @@ def write_receipt(folder, info, on_progress=None):
         lines.append(f"  {rel}")
         lines.append(f"      {size:,} bytes  CRC32 {h['crc32']}  MD5 {h['md5']}")
         lines.append(f"      SHA-1 {h['sha1']}")
+        lines.append(f"      SHA-256 {h['sha256']}")
     if not hashed:
         lines.append("  (none)")
     if not info.get("problem"):

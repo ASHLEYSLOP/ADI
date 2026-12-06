@@ -764,12 +764,15 @@ Files:
   GAME unreadable sectors.txt
       9 bytes  CRC32 727d2fca  MD5 05ee84edda559487f2c8ea325a052694
       SHA-1 ceb55755c7a71ecc044607c113b32ef87f4823c2
+      SHA-256 c3cb7141df81cb4768a2dc93b98793a5109509700e7e819b07a9fed05e1363c6
   GAME.img
       1,024 bytes  CRC32 886f664f  MD5 e9f8000caffbce369d7fee9c07d43509
       SHA-1 992cab8f523e291ad24dc6e1e548564f902a4efc
+      SHA-256 9b6ce55f379e9771551de6939556a7e6b949814ae27c2f5cfd5dbeb378ce7c2a
   {other}
       1,024 bytes  CRC32 b737fb1a  MD5 d47b127bc2de2d687ddc82dac354c415
       SHA-1 746c3f4d286c531e065e8af76e0ac0868831c6b4
+      SHA-256 6ab72eeb9e77b07540897e0c8d6d23ec8eef0f8c3a47e1b3f4e93443d9536bed
 
 ADI never writes to the disk. Images are read-only copies of every sector,
 so deleted files and unused space are included.
