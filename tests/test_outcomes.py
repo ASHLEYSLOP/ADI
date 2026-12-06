@@ -31,7 +31,7 @@ from adi.methods import (
 )
 from adi.receipt import RECEIPT_NAME, write_receipt
 from adi.worker import Job, best_of, finalize, needed_space, orchestrate, run_job
-from tests.test_disc import MIXED_MODE_CUE
+from tests.test_disc import DATA_ONLY_CUE, MIXED_MODE_CUE
 from tests.test_rescue import FakeDevice, make
 from tests.test_worker import FakeLink
 
@@ -893,9 +893,7 @@ def flat(text):
     return " ".join(text.split())
 
 
-def test_a_dump_with_every_track_stays_the_main_image(worker_env, monkeypatch):
-    # A clean copy of only the data track used to win over redumper's dump with the
-    # audio tracks, and be called COMPLETE.
+def test_a_data_track_copy_isnt_tried_after_a_dump_with_every_track(worker_env, monkeypatch):
     work, _, _ = worker_env
     chain = [
         FakeRedumper(Outcome("partial", bad_bytes=4096), MIXED_MODE_CUE),
@@ -904,10 +902,10 @@ def test_a_dump_with_every_track_stays_the_main_image(worker_env, monkeypatch):
     monkeypatch.setattr(worker, "chain_for", lambda target: chain)
     result = run_job(CD, FakeLink(), ARGS)
     assert result["status"] == "partial" and result["name"].endswith(" INCOMPLETE")
-    folder = work / result["name"]
-    assert "GAME.cue" in os.listdir(folder)
-    assert os.listdir(folder / "Other attempts") == ["copier"]
-    assert "Made with:     redumper" in receipt_of(work, result)
+    assert "GAME.cue" in os.listdir(work / result["name"]) and not chain[1].ran
+    receipt = receipt_of(work, result)
+    assert "Made with:     redumper" in receipt
+    assert "  2. copier: skipped (it reads only the data track, so it couldn't do" in receipt
 
 
 def test_a_data_track_copy_says_what_it_lacks_when_the_disc_has_more(worker_env, monkeypatch):
@@ -933,6 +931,20 @@ def test_a_data_track_copy_is_complete_when_nothing_says_the_disc_has_more(
     monkeypatch.setattr(worker, "chain_for", lambda target: chain)
     result = run_job(CD, FakeLink(), ARGS)
     assert result["status"] == "complete" and "INCOMPLETE" not in result["name"]
+
+
+def test_a_data_only_disc_still_gets_a_data_track_copy_after_a_partial_dump(
+    worker_env, monkeypatch
+):
+    work, _, _ = worker_env
+    chain = [
+        FakeRedumper(Outcome("partial", bad_bytes=4096), DATA_ONLY_CUE),
+        DataCopy("copier", Outcome("complete")),
+    ]
+    monkeypatch.setattr(worker, "chain_for", lambda target: chain)
+    result = run_job(CD, FakeLink(), ARGS)
+    assert result["status"] == "complete" and chain[1].ran
+    assert os.listdir(work / result["name"] / "Other attempts") == ["redumper"]
 
 
 def test_a_copy_with_every_track_outranks_a_cleaner_data_track_copy():

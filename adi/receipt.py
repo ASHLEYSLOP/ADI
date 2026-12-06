@@ -61,8 +61,8 @@ def field(name, text):
 
 def write_receipt(folder, info, on_progress=None):
     """`info` keys: target, status, method, description, bad_bytes, started, finished,
-    os, attempts (list of (title, status, note, how it ended: "" or
-    "stopped")), problem (bool), missing (what the image lacks, in words, or ""),
+    os, attempts (list of (title, status, note, how it ended: "", "stopped" or
+    "skipped")), problem (bool), missing (what the image lacks, in words, or ""),
     and if ADI was stopped, stopped (a STOPPED key) and error (for "error")."""
     files = list_files(folder)
     total = sum(os.path.getsize(full) for _, full in files) or 1
@@ -126,6 +126,8 @@ def write_receipt(folder, info, on_progress=None):
             word = (
                 "stopped partway" if status == Status.PARTIAL else "stopped before it read anything"
             )
+        elif ended == "skipped":
+            word = "skipped"
         else:
             word = {
                 Status.COMPLETE: "worked",

@@ -52,6 +52,7 @@ class Outcome:
         self.description = description
         self.missing = missing  # what this copy lacks, in words, when that's known
         self.stopped = False  # the method was stopped partway (Stop, or the disk went away)
+        self.skipped = False  # not run: it couldn't have done better than an earlier copy
         self.data_only = False  # a CD copy without the audio tracks or sessions it has
         self.dir = None
         self.method = None

@@ -145,6 +145,11 @@ def orchestrate(job, methods):
         job.attempt = i
         out_dir = os.path.join(job.work, "_attempts", f"{i + 1} {method.id}")
         os.makedirs(out_dir)
+        if cant_do_better(job, method):
+            skipped = Outcome(Status.FAILED, note=CANT_DO_BETTER)
+            skipped.skipped = True
+            record(job, method, out_dir, skipped)
+            continue
         job.progress(None)
         try:
             if method.id in job.dev_fail:
@@ -184,6 +189,19 @@ def best_of(attempts):
     without, then the one with the least unread. The first wins a tie."""
     partial = [a for a in attempts if a.status == Status.PARTIAL]
     return min(partial, key=lambda a: (a.data_only, a.bad_bytes)) if partial else None
+
+
+CANT_DO_BETTER = "it reads only the data track, so it couldn't do better than the copy above"
+
+
+def cant_do_better(job, method):
+    """True if `method` can't beat the best copy so far, so isn't worth the time: it
+    reads only a CD's data track, and there's already a copy with the tracks it
+    can't read."""
+    best = best_of(job.attempts)
+    return bool(
+        best and not best.data_only and method.data_only(job.target) and job.beyond_data_track()
+    )
 
 
 def judge_data_copy(job, outcome):
@@ -306,7 +324,7 @@ def finish_after_error(job, best, attempts, started, stopped, error):
 
 def ended(outcome):
     """How a method's attempt ended, for the receipt, if not simply by finishing."""
-    return "stopped" if outcome.stopped else ""
+    return "stopped" if outcome.stopped else "skipped" if outcome.skipped else ""
 
 
 def missing(best):
