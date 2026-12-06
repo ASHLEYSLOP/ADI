@@ -119,14 +119,22 @@ class Mac:
         lsof="",
         ps=None,
         users=None,
+        repairing=(),
     ):
         self.answers, self.force, self.checking = list(answers), force, list(checking)
+        self.repairing, self.repair_asked = list(repairing), list[list[str]]()
         self.ran: list[list[str]] = []
         self.writable, self.lsof = writable, lsof
         self.ps = {4242: "1 /Applications/Backup.app/Contents/MacOS/Backup", **(ps or {})}
         monkeypatch.setattr(access, "run_quiet", self.run)
         # What libproc says keeps the disk from unmounting; None: it couldn't be asked.
         monkeypatch.setattr(access, "volume_users", lambda place: users, raising=False)
+        monkeypatch.setattr(access, "mac_repairing", self.repair, raising=False)
+
+    def repair(self, names):
+        """What Disk Arbitration says about FSKit repairing the disk (macOS 26+)."""
+        self.repair_asked.append(list(names))
+        return self.repairing.pop(0) if self.repairing else False
 
     def run(self, cmd, timeout=60):
         self.ran.append(cmd)
@@ -402,6 +410,17 @@ def test_a_disk_being_checked_is_waited_for(monkeypatch):
     got, clock = take(job, MacDisk(FLOPPY))
     assert clock.now >= 100 and got.words.startswith("let go after")
     assert "macOS is checking the disk…" in job.statuses()
+
+
+def test_a_disk_being_repaired_by_fskit_is_waited_for(monkeypatch):
+    # From macOS 26 FSKit repairs a FAT disk inside its own process, with no fsck to
+    # see. Disk Arbitration says so.
+    mac = Mac(monkeypatch, [(1, KERNEL)] * 3 + [(0, UNMOUNTED)], repairing=[True] * 50)
+    job = Asker()
+    got, clock = take(job, MacDisk(FLOPPY))
+    assert clock.now >= 100 and got.words.startswith("let go after")
+    assert "macOS is checking the disk…" in job.statuses()
+    assert mac.repair_asked[0] == ["disk7"]
 
 
 def test_a_write_protected_disk_is_read_where_it_is(monkeypatch):
@@ -757,7 +776,8 @@ LIST_APFS = plistlib.dumps(
                 "Content": "Apple_APFS_Container",
                 "DeviceIdentifier": "disk9",
             },
-        ]
+        ],
+        "AllDisks": ["disk8", "disk8s1", "disk9", "disk9s1"],
     }
 ).decode()
 MOUNT_APFS = MOUNT + "/dev/disk9s1 on /Volumes/ADIAPFS (apfs, local, nodev, nosuid, journaled)\n"
@@ -773,6 +793,24 @@ def test_an_apfs_disks_volumes_are_found_on_its_container(monkeypatch):
     assert access.mount_points(stick) == ["/Volumes/ADIAPFS"]
     assert access.mac_containers("disk7", LIST_APFS) == []
     assert access.mac_containers("disk8", "not a plist") == []
+
+
+def test_everything_on_a_mac_disk_is_named():
+    # What's asked whether macOS is repairing it: the disk, its partitions, and the
+    # volumes on its APFS container.
+    assert access.mac_names(["disk8", "disk9"], LIST_APFS) == [
+        "disk8",
+        "disk9",
+        "disk8s1",
+        "disk9s1",
+    ]
+    assert access.mac_names(["disk7"], LIST_APFS) == ["disk7"]
+    assert access.mac_names(["disk8"], "not a plist") == ["disk8"]
+
+
+def test_no_disk_is_being_repaired_where_it_cant_be_asked():
+    # Before macOS 26, on Windows and Linux, and for a disk that isn't there.
+    assert access.mac_repairing(["disk999", "disk999s1"]) is False
 
 
 def test_inside_a_folder():

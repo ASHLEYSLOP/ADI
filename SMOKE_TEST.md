@@ -205,9 +205,10 @@ single question.**
       should wait, not ask.
 - [ ] **A disk macOS is checking** (Mac): take a FAT floppy or card out without
       ejecting, then put it back and click Make Image straight away. The window should
-      say "macOS is checking the disk…" until the check ends. (ADI looks for an
-      `fsck` process for the disk. On macOS 26 and later the check may run inside
-      FSKit instead, which ADI may not see: write down what happens.)
+      say "macOS is checking the disk…" until the check ends. (Up to macOS 15 ADI
+      sees an `fsck` process for the disk; from macOS 26 FSKit does the check, and
+      ADI asks Disk Arbitration. A small card's check can take under a second, so
+      the line may only flash.)
 - [ ] **Not busy at all**: a disk that's already unmounted, a partitioned Zip or card,
       and a disk with an odd format (Amiga, Atari, unformatted) that never mounts.
       None should be called busy.

@@ -123,7 +123,9 @@ in `access.py`:
 - Otherwise the system is asked again and again, quietly, for 30 s (cards), 60 s
   (floppies) or 90 s (Zip disks), with "Waiting for … to let go of the disk…" in the
   window. On a Mac each try may take 15-30 s (an app gets 10 s to agree), and while
-  macOS checks the disk (an `fsck` process for it) ADI waits.
+  macOS checks the disk ADI waits: up to macOS 15 that's an `fsck` process for it,
+  and from macOS 26 FSKit does it inside its own process, so ADI asks Disk
+  Arbitration whether it's repairing any of the disk's volumes (`mac_repairing`).
 - Then what still holds it is sorted (`judge`): nobody, the system or a read error,
   and the system's helpers (Spotlight, Quick Look, file browsers, indexers) are
   taken over without asking, even while they write their own files (Spotlight's

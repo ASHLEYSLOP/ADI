@@ -308,6 +308,45 @@ def volume_users(place):
         room *= 4
 
 
+def mac_repairing(names):
+    """Whether Disk Arbitration says macOS is repairing one of the Mac disks or
+    volumes `names` (disk7s1). From macOS 26 FSKit checks a FAT disk inside its own
+    process, with no fsck to see; this is how to see it. False before macOS 26, which
+    doesn't say, and anywhere Disk Arbitration can't be asked."""
+    import ctypes
+
+    void = ctypes.c_void_p
+    try:
+        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        da = ctypes.CDLL("/System/Library/Frameworks/DiskArbitration.framework/DiskArbitration")
+        key = void.in_dll(da, "kDADiskDescriptionRepairRunningKey").value  # macOS 26+
+        true = void.in_dll(cf, "kCFBooleanTrue").value
+    except (OSError, ValueError, AttributeError):
+        return False
+    cf.CFRelease.argtypes = [void]
+    cf.CFDictionaryGetValue.argtypes, cf.CFDictionaryGetValue.restype = [void, void], void
+    da.DASessionCreate.argtypes, da.DASessionCreate.restype = [void], void
+    da.DADiskCreateFromBSDName.argtypes = [void, void, ctypes.c_char_p]
+    da.DADiskCreateFromBSDName.restype = void
+    da.DADiskCopyDescription.argtypes, da.DADiskCopyDescription.restype = [void], void
+    session = da.DASessionCreate(None)
+    if not session:
+        return False
+    try:
+        for name in names:
+            disk = da.DADiskCreateFromBSDName(None, session, name.encode())
+            about = da.DADiskCopyDescription(disk) if disk else None
+            repairing = bool(about) and cf.CFDictionaryGetValue(about, key) == true
+            for made in (about, disk):
+                if made:
+                    cf.CFRelease(made)
+            if repairing:
+                return True
+        return False
+    finally:
+        cf.CFRelease(session)
+
+
 class MacDisk:
     """A Mac's part: diskutil, and the disk's own `diskN` name."""
 
@@ -321,12 +360,18 @@ class MacDisk:
         self.id = target.id
         self.virtual = target.extra.get("virtual")  # a disk image, for testing
         self.unmounted = False
-        self._ids: list[str] = []
+        self._listing: str | None = None
+
+    def listing(self):
+        """`diskutil list -plist`, asked once ("" if it can't be)."""
+        if self._listing is None:
+            code, out = run_quiet(["diskutil", "list", "-plist"], timeout=30)
+            self._listing = out if code == 0 else ""
+        return self._listing
 
     def ids(self):
-        """The disk and any APFS container on it (see mac_disk_ids), asked once."""
-        self._ids = self._ids or mac_disk_ids(self.id)
-        return self._ids
+        """The disk and any APFS container on it (see mac_disk_ids)."""
+        return mac_disk_ids(self.id, self.listing())
 
     def read_only(self):
         """A write-protected disk. (A CD is handled by take_mac_disc.)"""
@@ -340,8 +385,12 @@ class MacDisk:
         return "read while mounted read-only (the disk can't be written)"
 
     def checking(self):
-        """Whether macOS is checking or repairing the disk (fsck), which an unmount
-        waits behind. This happens to a FAT disk taken out without ejecting it."""
+        """Whether macOS is checking or repairing the disk, which an unmount waits
+        behind. This happens to a FAT disk taken out without ejecting it. Up to macOS
+        15 an fsck process for it does that; from macOS 26 FSKit does, and Disk
+        Arbitration says so (mac_repairing)."""
+        if mac_repairing(mac_names(self.ids(), self.listing())):
+            return True
         code, out = run_quiet(["ps", "-axo", "command="], timeout=10)
         ids = "|".join(map(re.escape, self.ids()))
         disk = re.compile(rf"/dev/r?(?:{ids})(s\d+)?\b")
@@ -776,12 +825,27 @@ def mac_containers(disk_id, list_plist):
     ]
 
 
-def mac_disk_ids(disk_id):
+def mac_disk_ids(disk_id, list_plist=None):
     """The Mac disk and any APFS container on it. An APFS disk's volumes are on a disk
     macOS makes up for its container (disk9s1), not on the disk itself (disk8), though
-    unmounting the disk unmounts them."""
-    code, out = run_quiet(["diskutil", "list", "-plist"], timeout=30)
-    return [disk_id, *(mac_containers(disk_id, out) if code == 0 else [])]
+    unmounting the disk unmounts them. `list_plist` is `diskutil list -plist`, if it's
+    been asked already."""
+    if list_plist is None:
+        code, out = run_quiet(["diskutil", "list", "-plist"], timeout=30)
+        list_plist = out if code == 0 else ""
+    return [disk_id, *mac_containers(disk_id, list_plist)]
+
+
+def mac_names(disk_ids, list_plist):
+    """The Mac disks `disk_ids` and every partition and volume on them (disk7s1), from
+    `diskutil list -plist`."""
+    try:
+        every = plistlib.loads(list_plist.encode()).get("AllDisks", [])
+    except (ValueError, ExpatError, AttributeError):  # not a plist, or not one of these
+        every = []
+    ids = "|".join(map(re.escape, disk_ids))
+    on_them = re.compile(rf"(?:{ids})(?:s\d+)+$")
+    return [*disk_ids, *(name for name in every if on_them.match(name))]
 
 
 def mount_points(target):
