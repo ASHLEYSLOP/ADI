@@ -50,8 +50,10 @@ The built app is one program. Run again with a first argument, it plays another 
    (`worker.make_work_dir`) and gets the disk to itself (`devices.prepare`, which
    is `access.get`): see "Getting the disk" below.
 5. **It tries the methods** in order (`worker.orchestrate`), each in its own folder
-   under `_attempts`, and stops at the first complete copy. A method that copies
-   only a CD's data track is skipped once there's a copy with every track.
+   under `_attempts`, and stops at the first complete copy. On a CD known to have
+   more than its data track, a method that copies only the data track is skipped
+   once there's a copy with every track, or a data-track copy with nothing
+   unreadable (`worker.cant_do_better`).
 6. **It builds the folder** (`worker.finalize`). The best copy's files go in the
    folder; other partial copies go in "Other attempts"; the receipt is written.
    If nothing could be read, it's a problem report with the logs instead.
@@ -80,8 +82,9 @@ the person, puts anything in their folders.
 
 Each method returns an `Outcome` whose `Status` is complete, partial (some parts
 unreadable, filled with zeros or missing) or failed. The best copy
-(`worker.best_of`) is the complete one, or else the partial one with every track
-over one with only the data track, then the one with the fewest bad bytes.
+(`worker.best_of`) is the complete one, or else a partial one not known to lack
+tracks (`Outcome.lacks_tracks`) over one that is, then the one with the fewest bad
+bytes. A data-track copy, stopped or not, is judged before it's ranked.
 
 Outside tools run through `methods.run_tool`: their output goes to a log and is
 read for progress. A tool that prints nothing for longer than its quiet limit
@@ -163,7 +166,16 @@ ADI's copier, hdiutil, ddrescue and dd read a CD through the system, which hands
 only its data track. A copy of that is complete only if the disc has nothing more.
 `disc.py` finds out from redumper's .cue or, without one, from the system: `drutil
 status` on a Mac, the table-of-contents calls on Linux and Windows. Only evidence of
-more counts. If nothing says, the copy is taken as complete.
+more counts. If nothing says, the copy is taken as complete. Only a CD's layout is
+read: a DVD or BD (drutil's Type, udev's `ID_CDROM_MEDIA_*`, the drive's MMC
+profile on Windows) is taken as whole.
+
+On a Mac, ADI's copier reads the whole disc (`/dev/rdiskN`), and if the drive hands
+out 2352-byte sectors it saves a .bin, which may hold the audio tracks too. It's
+still judged as a data-track copy: being wrong that way calls a full copy
+INCOMPLETE, which is safer than calling a copy without its audio complete, and a
+.bin without a .cue has lost where the tracks begin anyway. SMOKE_TEST.md checks
+it.
 
 ## Floppies through a Greaseweazle
 

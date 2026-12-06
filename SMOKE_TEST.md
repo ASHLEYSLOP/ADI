@@ -53,7 +53,8 @@ Use a game CD that also has CD audio tracks.
 
 - [ ] Read it normally. redumper's copy should be the image, with a .cue. The
       copier should be missing from "Methods tried" or marked "skipped".
-- [ ] Read it with `ADI_DEV_FAIL=redumper`. The folder's name should end in
+- [ ] Read it with `ADI_DEV_FAIL=redumper` (on Linux `ADI_DEV_FAIL=redumper,cdrdao`,
+      since cdrdao copies every track too). The folder's name should end in
       INCOMPLETE, and the receipt should say "The disc also has N audio tracks,
       which this copy doesn't have." on Windows and Linux. A Mac can't tell audio
       tracks apart, so there it should say "The disc has N tracks, and this copy
@@ -65,6 +66,10 @@ Use a game CD that also has CD audio tracks.
 - [ ] If you have one, read an Enhanced CD (a music CD with a data part) with
       `ADI_DEV_FAIL=redumper`. Its receipt should say "The disc has more than one
       session".
+- [ ] On a Mac, read the CD with audio tracks with `ADI_DEV_FAIL=redumper`. If ADI's
+      copier made a .bin, compare its size with the disc's sectors × 2352 (from
+      `diskutil info`): if it has every track, a data-track-only verdict is wrong
+      for it (ARCHITECTURE.md, "CDs with more than a data track").
 - [ ] On a Mac with two CD or DVD drives (an external one too), put a disc in each
       and read the CD with audio tracks from the second drive, with
       `ADI_DEV_FAIL=redumper`. The receipt should give that disc's tracks, not the
@@ -148,7 +153,8 @@ cylinders 0-39 of a 40-track disk in an 80-track (1.2 MB) drive.
 - [ ] For a CD, a USB floppy and a Greaseweazle read, write down the time left the
       window gave at about 25%, and how long the rest really took. ADI's copier
       keeps the last tenth of its bar for going over bad parts again, so on a clean
-      disk its estimate runs about 10% long.
+      disk its estimate runs long: about 15% at 25% done, twice the real time near
+      the end.
 
 ## Getting the disk to itself (Q5)
 

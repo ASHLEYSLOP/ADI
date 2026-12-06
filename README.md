@@ -82,9 +82,9 @@ was read:
   nothing is kept. A read that fails, such as when the disk is taken out, keeps nothing either.
 
 A CD copied by ADI's copier, hdiutil, ddrescue or dd has only its data track. If the disc also has
-audio tracks, more tracks or more sessions, that copy is marked INCOMPLETE too, and the receipt says
-what it lacks. That happens only when redumper (and on Linux, cdrdao), which copy every track,
-couldn't read the CD.
+audio tracks, more tracks or more sessions, that copy is marked INCOMPLETE too, when ADI can tell (from
+redumper's notes or from the computer), and the receipt says what it lacks. That happens only when
+redumper (and on Linux, cdrdao), which copy every track, couldn't read the CD.
 
 If nothing works, ADI leaves a **Problem report** folder with notes from every method, which helps
 whoever is helping you.
@@ -119,8 +119,9 @@ partly works and a later one does better, it keeps both.
 | Greaseweazle | drive A › B › 0 › 1 | same | same |
 
 \* if installed. *ADI's copier* works like GNU ddrescue: a fast pass, then a slow pass over the bad
-parts one sector at a time, then a few retries. For a CD, a copier that reads only the data track is
-skipped once there's a copy with every track.
+parts one sector at a time, then a few retries. For a CD known to have more than its data track, a
+copier that reads only the data track is skipped once there's a copy with every track, or a copy of
+the data track with nothing unreadable.
 
 ADI only ever offers removable disks: CDs, DVDs, floppies, Zip disks and memory cards (and, on
 Windows and Linux, most USB sticks; a Mac counts those as external drives). It never touches the

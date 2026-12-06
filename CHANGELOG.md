@@ -12,7 +12,8 @@
 - **CDs with music tracks.** A copy of only a CD's data track is no longer called
   complete when the disc also has audio tracks, more tracks or more sessions. The
   copy with every track is kept as the main image, and the receipt says what the
-  other lacks. Copies that couldn't do better are skipped, which saves time.
+  other lacks. Copies that couldn't do better are skipped, which saves time. A DVD
+  is never judged this way.
 - **Time left.** The progress line says about how long the read has left.
 - **Floppies through a Greaseweazle** are checked afterwards: the receipt says how
   many sectors decode, for the usual PC, Amiga and Mac formats.
@@ -51,7 +52,7 @@
 
 ### Behind the scenes
 - Every dependency and GitHub Action is pinned to an exact version.
-- From 21 tests to 252, plus formatting, lint and type checks in CI. Each build
+- From 21 tests to 286, plus formatting, lint and type checks in CI. Each build
   checks it can decode a floppy.
 - New: ARCHITECTURE.md (how ADI works) and SMOKE_TEST.md (what to try on real
   drives).
