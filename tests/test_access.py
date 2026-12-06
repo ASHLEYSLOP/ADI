@@ -438,6 +438,22 @@ def test_an_answer_to_an_old_question_is_ignored(tmp_path, monkeypatch):
     assert link.sent[-1] == {"type": "busy_over", "id": 1}
 
 
+@pytest.mark.parametrize("stop_too", [True, False])
+def test_cancel_while_the_disk_is_let_go_still_stops(tmp_path, monkeypatch, stop_too):
+    monkeypatch.setattr(access, "ASK_RETRY", 0.05)
+    link = FakeLink()
+    job = Job(FLOPPY, link, str(tmp_path), "GAME")
+
+    def free_now():  # Cancel is clicked while this try runs, and it works
+        link.answers.put({"type": "answer", "id": 1, "choice": "cancel"})
+        if stop_too:
+            link.cancel.set()
+        return True
+
+    with pytest.raises(Cancelled):
+        job.ask_busy("Terminal", "", free_now)
+
+
 def test_stop_is_heard_while_asking(tmp_path, monkeypatch):
     monkeypatch.setattr(access, "ASK_RETRY", 0.05)
     link = FakeLink()

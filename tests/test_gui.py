@@ -535,7 +535,8 @@ def test_cancel_stops_the_job():
     w = Window()
     w.handle(BUSY)
     w.answer_busy("cancel")
-    assert w.sent == [{"type": "answer", "id": 1, "choice": "cancel"}]
+    # A real stop too: the worker may have the disk by the time it reads the answer.
+    assert w.sent == [{"type": "answer", "id": 1, "choice": "cancel"}, {"type": "cancel"}]
     assert w.stopping and w.said[-1] == "Stopping…" and not w.stop_shown
 
 

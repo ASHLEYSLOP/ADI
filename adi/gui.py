@@ -833,8 +833,8 @@ class App:
             return
         self.channel.send({"type": "answer", "id": self.question, "choice": choice})
         self.end_question()
-        if choice == "cancel":
-            self.stopping = True
+        if choice == "cancel":  # a real stop too, in case the disk is let go meanwhile
+            self.send_stop()
             self.say(TEXT["cancelling"])
         else:
             self.say(TEXT["getting_ready"])

@@ -154,11 +154,24 @@ class Job:
             except queue.Empty:
                 self.check_cancel()
                 if free_now():
+                    self._check_cancelled_meanwhile(asked)
                     self.link.send({"type": "busy_over", "id": asked})
                     return "free"
                 continue
             if answer.get("id") == asked and answer.get("choice") in ("anyway", "retry", "cancel"):
                 return answer["choice"]
+
+    def _check_cancelled_meanwhile(self, asked):
+        """Raises Cancelled if, while the disk was being let go of, the question was
+        answered Cancel or Stop came."""
+        while True:
+            try:
+                answer = self.link.answers.get_nowait()
+            except queue.Empty:
+                break
+            if answer.get("id") == asked and answer.get("choice") == "cancel":
+                raise Cancelled()
+        self.check_cancel()
 
     def check_cancel(self):
         if self.cancelled():
