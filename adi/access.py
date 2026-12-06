@@ -33,6 +33,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from typing import Any
+from xml.parsers.expat import ExpatError
 
 from adi.common import (
     CARD,
@@ -320,6 +321,12 @@ class MacDisk:
         self.id = target.id
         self.virtual = target.extra.get("virtual")  # a disk image, for testing
         self.unmounted = False
+        self._ids: list[str] = []
+
+    def ids(self):
+        """The disk and any APFS container on it (see mac_disk_ids), asked once."""
+        self._ids = self._ids or mac_disk_ids(self.id)
+        return self._ids
 
     def read_only(self):
         """A write-protected disk. (A CD is handled by take_mac_disc.)"""
@@ -336,7 +343,8 @@ class MacDisk:
         """Whether macOS is checking or repairing the disk (fsck), which an unmount
         waits behind. This happens to a FAT disk taken out without ejecting it."""
         code, out = run_quiet(["ps", "-axo", "command="], timeout=10)
-        disk = re.compile(rf"/dev/r?{re.escape(self.id)}(s\d+)?\b")
+        ids = "|".join(map(re.escape, self.ids()))
+        disk = re.compile(rf"/dev/r?(?:{ids})(s\d+)?\b")
         return code == 0 and any("fsck" in line and disk.search(line) for line in out.splitlines())
 
     def let_go(self, timeout):
@@ -357,11 +365,12 @@ class MacDisk:
         first it finds). That's what volume_users() says; lsof adds which of them
         write. lsof alone would also list a Finder window open on the disk, which
         doesn't hold it, and asking about Finder then would be a false "busy"."""
-        code, out = run_quiet(["mount"], timeout=10)
+        code, mounted = run_quiet(["mount"], timeout=10)
         found = []
-        for place in mac_mounts(self.id, out) if code == 0 else []:
-            code, out = run_quiet(["lsof", "-F", "pcan", "+f", "--", place], timeout=30)
-            listed = lsof_holders(out)
+        for place in mac_mounts(self.ids(), mounted) if code == 0 else []:
+            listed = lsof_holders(
+                run_quiet(["lsof", "-F", "pcan", "+f", "--", place], timeout=30)[1]
+            )
             users = volume_users(place)
             if users is not None:
                 named = {h.pid for h in listed}
@@ -735,17 +744,42 @@ def take_linux_disc(target, disk=None):
 # ---------------------------------------------------------------- ADI's own disk
 
 
-def mac_mounts(disk_id, mount_output):
-    """Where `mount` says the Mac disk `disk_id` (disk7) or its volumes are mounted."""
-    pattern = re.compile(rf"^/dev/{re.escape(disk_id)}(?:s\d+)* on (.+) \(")
+def mac_mounts(disk_ids, mount_output):
+    """Where `mount` says the Mac disks `disk_ids` (disk7) or their volumes are mounted."""
+    ids = "|".join(map(re.escape, disk_ids))
+    pattern = re.compile(rf"^/dev/(?:{ids})(?:s\d+)* on (.+) \(")
     return [m[1] for m in map(pattern.match, mount_output.splitlines()) if m]
+
+
+def mac_containers(disk_id, list_plist):
+    """The APFS containers whose volumes are on the Mac disk `disk_id`, from `diskutil
+    list -plist`: a container (disk9) names the partition it's on (disk8s1) among its
+    APFSPhysicalStores."""
+    try:
+        disks = plistlib.loads(list_plist.encode()).get("AllDisksAndPartitions", [])
+    except (ValueError, ExpatError, AttributeError):  # not a plist, or not one of these
+        return []
+    on_it = re.compile(rf"{re.escape(disk_id)}(?:s\d+)*$")
+    return [
+        d["DeviceIdentifier"]
+        for d in disks
+        if any(on_it.match(s.get("DeviceIdentifier", "")) for s in d.get("APFSPhysicalStores", []))
+    ]
+
+
+def mac_disk_ids(disk_id):
+    """The Mac disk and any APFS container on it. An APFS disk's volumes are on a disk
+    macOS makes up for its container (disk9s1), not on the disk itself (disk8), though
+    unmounting the disk unmounts them."""
+    code, out = run_quiet(["diskutil", "list", "-plist"], timeout=30)
+    return [disk_id, *(mac_containers(disk_id, out) if code == 0 else [])]
 
 
 def mount_points(target):
     """Where the disk is mounted now, on this system."""
     if IS_MAC:
         code, out = run_quiet(["mount"], timeout=10)
-        return mac_mounts(target.id, out) if code == 0 else []
+        return mac_mounts(mac_disk_ids(target.id), out) if code == 0 else []
     if IS_LINUX:
         return LinuxDisk(target).mounts()
     if IS_WIN:

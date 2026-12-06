@@ -7,6 +7,7 @@ couldn't be made there (Terminal, Spotlight), it's the same format with that pat
 
 import errno
 import os
+import plistlib
 import sys
 import threading
 
@@ -725,8 +726,42 @@ MOUNT = (  # `mount` on macOS 27, with the test disk image attached (user name c
 
 
 def test_where_a_mac_disk_is_mounted():
-    assert access.mac_mounts("disk7", MOUNT) == ["/Volumes/ADITEST"]
-    assert access.mac_mounts("disk3", MOUNT) == ["/"]
+    assert access.mac_mounts(["disk7"], MOUNT) == ["/Volumes/ADITEST"]
+    assert access.mac_mounts(["disk3"], MOUNT) == ["/"]
+
+
+# `diskutil list -plist` on macOS 27, cut down, with an APFS disk image attached: the
+# disk (disk8), its one partition, and the container macOS made up for it (disk9).
+LIST_APFS = plistlib.dumps(
+    {
+        "AllDisksAndPartitions": [
+            {
+                "Content": "GUID_partition_scheme",
+                "DeviceIdentifier": "disk8",
+                "Partitions": [{"Content": "Apple_APFS", "DeviceIdentifier": "disk8s1"}],
+            },
+            {
+                "APFSPhysicalStores": [{"DeviceIdentifier": "disk8s1"}],
+                "APFSVolumes": [{"DeviceIdentifier": "disk9s1", "MountPoint": "/Volumes/ADIAPFS"}],
+                "Content": "Apple_APFS_Container",
+                "DeviceIdentifier": "disk9",
+            },
+        ]
+    }
+).decode()
+MOUNT_APFS = MOUNT + "/dev/disk9s1 on /Volumes/ADIAPFS (apfs, local, nodev, nosuid, journaled)\n"
+
+
+def test_an_apfs_disks_volumes_are_found_on_its_container(monkeypatch):
+    # So ADI sees it's running from an APFS stick, and lists what holds one.
+    for name in ("IS_MAC", "IS_LINUX", "IS_WIN"):
+        monkeypatch.setattr(access, name, name == "IS_MAC")
+    said = {("diskutil", "list", "-plist"): LIST_APFS, ("mount",): MOUNT_APFS}
+    monkeypatch.setattr(access, "run_quiet", lambda cmd, timeout=60: (0, said[tuple(cmd)]))
+    stick = Target(kind="removable", id="disk8", name="USB stick")
+    assert access.mount_points(stick) == ["/Volumes/ADIAPFS"]
+    assert access.mac_containers("disk7", LIST_APFS) == []
+    assert access.mac_containers("disk8", "not a plist") == []
 
 
 def test_inside_a_folder():
