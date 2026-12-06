@@ -590,7 +590,9 @@ class LinuxDisk:
         paths = set(devices.values()) | {self.dev}
         found = {}
         try:
-            with open(os.path.join(self.proc, "self", "mountinfo"), encoding="utf-8") as f:
+            # Mount paths are bytes: one that isn't UTF-8, anywhere, mustn't hide the rest.
+            mountinfo = os.path.join(self.proc, "self", "mountinfo")
+            with open(mountinfo, encoding="utf-8", errors="surrogateescape") as f:
                 for line in f:
                     fields = line.split()
                     rest = fields[fields.index("-") + 1 :] if "-" in fields else []

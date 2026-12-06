@@ -607,6 +607,13 @@ def test_every_place_the_disk_is_mounted_is_found(tmp_path, monkeypatch):
     assert linux.disk().mounts() == [DISK + "/inner", DISK]
 
 
+def test_a_mount_path_that_isnt_utf8_doesnt_hide_the_disks_mounts(tmp_path, monkeypatch):
+    linux = Linux(tmp_path, monkeypatch, {})
+    other = b"50 22 8:33 / /mnt/\x81\xa2DISK rw - vfat /dev/sdc1 rw\n"  # an old CP437 label
+    linux.mountinfo.write_bytes(other + MOUNTINFO.encode())
+    assert linux.disk().mounts() == [DISK + "/inner", DISK]
+
+
 def test_linux_lets_go_of_every_mount(tmp_path, monkeypatch):
     linux = Linux(tmp_path, monkeypatch, {})
     got, _ = take(Asker(), linux.disk(), LINUX_FLOPPY)
