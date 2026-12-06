@@ -215,7 +215,7 @@ def _scan_windows(result):
 
 
 def _lsblk():
-    columns = "NAME,TYPE,RM,SIZE,MODEL,SERIAL,LABEL,MOUNTPOINT"
+    columns = "NAME,TYPE,RM,SIZE,MODEL,SERIAL,LABEL"
     code, out = run_quiet(["lsblk", "-J", "-b", "-o", columns])
     if code != 0:
         return []
@@ -288,16 +288,6 @@ def _scan_linux(result):
         )
 
 
-def _prepare_linux(target):
-    name = os.path.basename(target.id)
-    for d in _lsblk():
-        if d.get("name") != name:
-            continue
-        for node in [d, *d.get("children", [])]:
-            if node.get("mountpoint"):
-                run_quiet(["umount", node["mountpoint"]])
-
-
 # ---------------------------------------------------------------- shared
 
 
@@ -305,9 +295,6 @@ def prepare(target, job):
     """Gets the disk to ADI alone, so nothing else changes it while it's read, and
     returns how (an access.Access, whose finish() puts things back afterwards), or
     None if there was nothing to do. See adi/access.py."""
-    if IS_LINUX and target.kind != "flux":
-        _prepare_linux(target)
-        return None
     return access.get(target, job)
 
 

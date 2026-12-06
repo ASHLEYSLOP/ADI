@@ -5,6 +5,8 @@ process whose current folder was on it (2026-12-05). Where a test needs a holder
 couldn't be made there (Terminal, Spotlight), it's the same format with that path.
 """
 
+import errno
+import os
 import threading
 
 import pytest
@@ -378,3 +380,164 @@ def test_a_lock_asked_for_wrongly_isnt_busy():
     got, clock, lock, _ = take_win([87])
     assert got.words == "couldn't be locked (Windows error 87), so it was read while mounted"
     assert lock.tries == 1 and clock.now == 0
+
+
+# ---------------------------------------------------------------- Linux, replayed
+
+MOUNTINFO = (
+    "22 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw\n"
+    "36 25 8:17 / /media/ash/GAME\\040DISK rw,nosuid,nodev,relatime shared:5 - vfat /dev/sdb1 "
+    "rw,uid=1000\n"
+    "40 36 0:55 / /media/ash/GAME\\040DISK/inner rw - fuseblk /dev/sdb2 rw\n"
+)
+DISK = "/media/ash/GAME DISK"
+
+
+class Linux:
+    """A made-up /proc and /sys for a USB floppy, /dev/sdb, mounted twice, with
+    unmount answers (error numbers) replayed per mount point, the last forever."""
+
+    def __init__(self, tmp_path, monkeypatch, errors, remount_ok=True, ro="0"):
+        self.proc, self.sys = tmp_path / "proc", tmp_path / "sys"
+        block = self.sys / "class" / "block" / "sdb"
+        for name, dev in (("", "8:16"), ("sdb1", "8:17"), ("sdb2", "8:18")):
+            (block / name).mkdir(parents=True, exist_ok=True)
+            (block / name / "dev").write_text(dev + "\n")
+        (block / "ro").write_text(ro + "\n")
+        (self.proc / "self").mkdir(parents=True)
+        self.mountinfo = self.proc / "self" / "mountinfo"
+        self.mountinfo.write_text(MOUNTINFO)
+        self.errors = {path: list(e) for path, e in errors.items()}
+        self.unmounted: list[str] = []
+        self.ran: list[list[str]] = []
+        self.remount_ok = remount_ok
+        monkeypatch.setattr(access, "run_quiet", self.run)
+
+    def unmount(self, path):
+        errors = self.errors.get(path, [0])
+        error = errors.pop(0) if len(errors) > 1 else errors[0]
+        if error == 0:
+            self.unmounted.append(path)
+            escaped = path.replace(" ", "\\040")
+            lines = self.mountinfo.read_text().splitlines(keepends=True)
+            self.mountinfo.write_text("".join(x for x in lines if f" {escaped} " not in x))
+        return error
+
+    def run(self, cmd, timeout=60):
+        self.ran.append(cmd)
+        return (0, "") if self.remount_ok else (32, "mount point is busy.")
+
+    def process(self, pid, exe, parent=1, files=(), cwd="/", writing=False):
+        here = self.proc / str(pid)
+        (here / "fd").mkdir(parents=True)
+        (here / "fdinfo").mkdir()
+        os.symlink(exe, here / "exe")
+        os.symlink(cwd, here / "cwd")
+        os.symlink("/", here / "root")
+        (here / "stat").write_text(f"{pid} ({os.path.basename(exe)}) S {parent} 1 1 0\n")
+        for fd, path in enumerate(files, 3):
+            os.symlink(path, here / "fd" / str(fd))
+            (here / "fdinfo" / str(fd)).write_text(
+                f"pos:\t0\nflags:\t{'0100001' if writing else '0100000'}\n"
+            )
+
+    def disk(self):
+        return access.LinuxDisk(LINUX_FLOPPY, str(self.proc), str(self.sys), self.unmount)
+
+
+LINUX_FLOPPY = Target(kind="removable", id="/dev/sdb", name="Floppy disk", size=1_474_560)
+# The made-up /proc links to files as the real one does, which Windows may not allow.
+needs_links = pytest.mark.skipif(os.name == "nt", reason="symbolic links need extra rights")
+
+
+def test_every_place_the_disk_is_mounted_is_found(tmp_path, monkeypatch):
+    linux = Linux(tmp_path, monkeypatch, {})
+    assert linux.disk().mounts() == [DISK + "/inner", DISK]
+
+
+def test_linux_lets_go_of_every_mount(tmp_path, monkeypatch):
+    linux = Linux(tmp_path, monkeypatch, {})
+    got, _ = take(Asker(), linux.disk(), LINUX_FLOPPY)
+    assert got.words == "let go normally" and linux.unmounted == [DISK + "/inner", DISK]
+
+
+def test_not_mounted_any_more_isnt_busy(tmp_path, monkeypatch):
+    linux = Linux(tmp_path, monkeypatch, {DISK: [errno.EBUSY, 0]})
+    linux.mountinfo.write_text(MOUNTINFO.splitlines(keepends=True)[0])  # gone meanwhile
+    assert linux.disk().let_go(15).free
+
+
+def test_not_permitted_isnt_waited_on(tmp_path, monkeypatch):
+    linux = Linux(tmp_path, monkeypatch, {DISK: [errno.EPERM]})
+    answer = linux.disk().let_go(15)
+    assert not answer.free and answer.give_up
+
+
+@needs_links
+def test_who_has_the_disk_open_comes_from_proc(tmp_path, monkeypatch):
+    linux = Linux(tmp_path, monkeypatch, {DISK: [errno.EBUSY]})
+    linux.process(100, "/usr/libexec/gnome-terminal-server")
+    linux.process(123, "/usr/bin/bash", parent=100, cwd=DISK + "/games")
+    linux.process(200, "/usr/bin/nautilus", files=[DISK + "/a.jpg"])
+    linux.process(300, "/usr/bin/cp", files=[DISK + "/b.bin"], writing=True)
+    linux.process(400, "/usr/bin/cp", files=["/home/ash/c.bin"], writing=True)  # elsewhere
+    held = sorted(linux.disk().holders(), key=lambda h: h.pid)
+    assert [(h.pid, h.writing) for h in held] == [(123, False), (200, False), (300, True)]
+    assert [judge(h) for h in held] == [
+        Judged("app", "Terminal", "a window's current folder is on it"),
+        Judged("helper", "Files"),
+        Judged("app", "cp"),
+    ]
+
+
+@needs_links
+def test_linux_helpers_get_the_disk_switched_to_read_only_without_asking(tmp_path, monkeypatch):
+    linux = Linux(tmp_path, monkeypatch, {DISK: [errno.EBUSY]})
+    linux.process(200, "/usr/bin/nautilus", files=[DISK + "/a.jpg"])
+    job = Asker()
+    got, _ = take(job, linux.disk(), LINUX_FLOPPY)
+    assert (
+        job.asked == []
+        and got.words == "switched to read-only after 60 s, because Files had it open"
+    )
+    assert linux.ran == [["mount", "-o", "remount,ro", DISK]]
+    got.finish(ejected=False)
+    assert linux.ran[-1] == ["mount", "-o", "remount,rw", DISK]  # as it was
+
+
+@needs_links
+def test_linux_asks_about_an_app_and_image_anyway_switches_to_read_only(tmp_path, monkeypatch):
+    linux = Linux(tmp_path, monkeypatch, {DISK: [errno.EBUSY]})
+    linux.process(100, "/usr/libexec/gnome-terminal-server")
+    linux.process(123, "/usr/bin/bash", parent=100, cwd=DISK)
+    job = Asker(["anyway"])
+    got, _ = take(job, linux.disk(), LINUX_FLOPPY)
+    assert job.asked == [("Terminal", "a window's current folder is on it")]
+    assert got.words == "switched to read-only after 60 s, when you chose Image anyway"
+
+
+@needs_links
+def test_a_writer_keeps_it_mounted_and_the_receipt_says_so(tmp_path, monkeypatch):
+    linux = Linux(tmp_path, monkeypatch, {DISK: [errno.EBUSY]}, remount_ok=False)
+    linux.process(300, "/usr/bin/cp", files=[DISK + "/b.bin"], writing=True)
+    job = Asker(["anyway"])
+    got, _ = take(job, linux.disk(), LINUX_FLOPPY)
+    assert job.asked == [("cp", "")]
+    assert got.words.startswith("cp kept it in use, so it was read while mounted")
+    got.finish(ejected=False)
+    assert ["mount", "-o", "remount,rw", DISK] not in linux.ran  # never made read-only
+
+
+def test_a_write_protected_linux_disk_stays_mounted(tmp_path, monkeypatch):
+    linux = Linux(tmp_path, monkeypatch, {}, ro="1")
+    got, _ = take(Asker(), linux.disk(), LINUX_FLOPPY)
+    assert got.words.startswith("read while mounted read-only") and linux.unmounted == []
+
+
+@pytest.mark.parametrize(
+    "error, words",
+    [(0, "let go normally"), (errno.EBUSY, "read while mounted (a disc can't be changed)")],
+)
+def test_a_linux_disc_is_let_go_of_once_or_read_where_it_is(tmp_path, monkeypatch, error, words):
+    linux = Linux(tmp_path, monkeypatch, {DISK: [error], DISK + "/inner": [error]})
+    assert access.take_linux_disc(LINUX_FLOPPY, linux.disk()).words == words

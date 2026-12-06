@@ -18,11 +18,13 @@ stake is anything another app was saving to it. As Ashley decided:
 - "Busy" never stops ADI. How it got the disk goes in the receipt's "Disk access:"
   line.
 
-Each system's part is a class with the same few methods (MacDisk below; the window
-never asks on Windows, which can't yet name what holds a disk). take_disk() is the
-part they share, and judge() sorts what holds a disk.
+Each system's part is a class with the same few methods: MacDisk (diskutil),
+WinDisk (a volume lock; Windows can't yet name what holds a disk, so it never asks)
+and LinuxDisk (every mount; read-only rather than forced). take_disk() is the part
+they share, and judge() sorts what holds a disk.
 """
 
+import errno
 import logging
 import os
 import plistlib
@@ -34,6 +36,7 @@ from typing import Any
 from adi.common import (
     CARD,
     FLOPPY,
+    IS_LINUX,
     IS_MAC,
     IS_WIN,
     JAZ,
@@ -386,6 +389,220 @@ class WinDisk:
         self.lock.release()
 
 
+# ---------------------------------------------------------------- Linux
+
+# Linux's own helpers, by program name, which only look at a disk.
+LINUX_HELPERS = {
+    "nautilus": "Files",
+    "nemo": "Nemo",
+    "caja": "Caja",
+    "thunar": "Thunar",
+    "Thunar": "Thunar",
+    "dolphin": "Dolphin",
+    "pcmanfm": "PCManFM",
+    "pcmanfm-qt": "PCManFM",
+    "kioworker": "the desktop's file service",
+    "kiod6": "the desktop's file service",
+    "kiod5": "the desktop's file service",
+    "udisksd": "the desktop's disk service",
+    "gvfsd": "the desktop's disk service",
+    "gvfsd-fuse": "the desktop's disk service",
+    "gvfsd-trash": "the desktop's disk service",
+    "gvfs-udisks2-volume-monitor": "the desktop's disk service",
+    "tracker-miner-fs-3": "the desktop's search",
+    "tracker-extract-3": "the desktop's search",
+    "localsearch-3": "the desktop's search",
+    "baloo_file": "the desktop's search",
+    "baloo_file_extractor": "the desktop's search",
+    "clamonacc": "the virus scanner",
+}
+HELPERS.update(LINUX_HELPERS)
+
+
+def unescape(path):
+    """A path from /proc/self/mountinfo, where a space is \\040 and so on."""
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), path)
+
+
+def umount(path):
+    """Unmounts `path` as umount(2) does, never lazily: 0, or the error number."""
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    return 0 if libc.umount2(os.fsencode(path), 0) == 0 else ctypes.get_errno()
+
+
+class LinuxDisk:
+    """Linux's part: every place the disk (/dev/sdb) or its partitions are mounted.
+
+    Each is unmounted plainly (never lazily, which only hides a disk that can still
+    be written). If something still has it open, what is comes from /proc, and
+    taking it over means switching it to read-only, which works while only readers
+    have it open, rather than forcing."""
+
+    system = "your computer"
+    checking_words = ""
+    retry = 1.0
+    retry_after_check = 0.0
+    can_ask = True
+
+    def __init__(self, target, proc="/proc", sys="/sys", unmount=umount):
+        self.dev, self.name = target.id, os.path.basename(target.id)
+        self.proc, self.sys, self.unmount = proc, sys, unmount
+        self.made_read_only: list[str] = []
+
+    def _devices(self):
+        """The disk's and its partitions' device numbers (8:16) and paths."""
+        found = {}
+        base = os.path.join(self.sys, "class", "block", self.name)
+        for name in [self.name, *sorted(os.listdir(base) if os.path.isdir(base) else [])]:
+            where = base if name == self.name else os.path.join(base, name)
+            if name != self.name and not name.startswith(self.name):
+                continue
+            try:
+                with open(os.path.join(where, "dev"), encoding="ascii") as f:
+                    found[f.read().strip()] = "/dev/" + name
+            except OSError:
+                continue
+        return found
+
+    def mounts(self):
+        """Where the disk is mounted, deepest first."""
+        devices = self._devices()
+        paths = set(devices.values()) | {self.dev}
+        found = []
+        try:
+            with open(os.path.join(self.proc, "self", "mountinfo"), encoding="utf-8") as f:
+                for line in f:
+                    fields = line.split()
+                    rest = fields[fields.index("-") + 1 :] if "-" in fields else []
+                    source = rest[1] if len(rest) > 1 else ""
+                    if fields[2] in devices or source in paths:
+                        found.append(unescape(fields[4]))
+        except (OSError, IndexError, ValueError):
+            log.exception("couldn't read where %s is mounted", self.dev)
+        return sorted(set(found), key=len, reverse=True)
+
+    def read_only(self):
+        try:
+            with open(os.path.join(self.sys, "class", "block", self.name, "ro")) as f:
+                return f.read().strip() == "1"
+        except OSError:
+            return False
+
+    def as_is(self):
+        return "read while mounted read-only (the disk can't be written)"
+
+    def checking(self):
+        return False
+
+    def let_go(self, timeout):
+        give_up = False
+        for path in self.mounts():
+            error = self.unmount(path)
+            log.info("unmounting %s: %s", path, os.strerror(error) if error else "done")
+            if error not in (0, errno.EINVAL, errno.ENOENT, errno.EBUSY):
+                give_up = True  # e.g. not permitted: waiting won't help
+        return Answer(free=not self.mounts(), give_up=give_up)
+
+    def let_go_words(self, took):
+        return "let go normally" if took < 5 else f"let go after {seconds(took)}"
+
+    def holders(self):
+        """What has files, folders or programs on the disk open, from /proc."""
+        places = self.mounts()
+
+        def on_disk(path):
+            return any(path == p or path.startswith(p.rstrip("/") + "/") for p in places)
+
+        found = []
+        for pid in (p for p in os.listdir(self.proc) if p.isdigit()):
+            if int(pid) == os.getpid():
+                continue
+            here = os.path.join(self.proc, pid)
+            links = [os.path.join(here, n) for n in ("cwd", "root", "exe")]
+            fds = os.path.join(here, "fd")
+            try:
+                links += [os.path.join(fds, n) for n in os.listdir(fds)]
+            except OSError:
+                pass
+            uses = writing = False
+            for link in links:
+                try:
+                    target = os.readlink(link)
+                except OSError:
+                    continue
+                if on_disk(target):
+                    uses = True
+                    writing = writing or self._writes(here, link)
+            if uses:
+                found.append(Holder(int(pid), self._program(here), self._parent(here), writing))
+        return found
+
+    def _writes(self, here, link):
+        if os.path.basename(os.path.dirname(link)) != "fd":
+            return False
+        try:
+            with open(os.path.join(here, "fdinfo", os.path.basename(link))) as f:
+                flags = re.search(r"flags:\s*([0-7]+)", f.read())
+        except OSError:
+            return False
+        return bool(flags and int(flags[1], 8) & (os.O_WRONLY | os.O_RDWR))
+
+    def _program(self, here):
+        try:
+            return os.readlink(os.path.join(here, "exe"))
+        except OSError:
+            try:
+                with open(os.path.join(here, "comm")) as f:
+                    return f.read().strip()
+            except OSError:
+                return ""
+
+    def _parent(self, here):
+        try:
+            with open(os.path.join(here, "stat")) as f:
+                ppid = f.read().rsplit(")", 1)[1].split()[1]
+            return self._program(os.path.join(self.proc, ppid))
+        except (OSError, IndexError):
+            return ""
+
+    def take(self, judged, took, chosen=False):
+        """Switches the disk to read-only where it's still mounted: what has it open can
+        go on reading, and nothing can change it. That fails while something has a
+        file on it open for writing, and then it's read as it is."""
+        for path in self.mounts():
+            code, out = run_quiet(["mount", "-o", "remount,ro", path])
+            log.info("switching %s to read-only: %s %s", path, code, out.strip())
+            if code != 0:
+                who = names(judged) or "Something"
+                return (
+                    f"{who} kept it in use, so it was read while mounted; something may "
+                    "have changed it during the read"
+                )
+            self.made_read_only.append(path)
+        who = names(judged)
+        when = f"after {seconds(took)}"
+        if chosen:
+            return f"switched to read-only {when}, when you chose Image anyway"
+        if who:
+            return f"switched to read-only {when}, because {who} had it open"
+        return f"switched to read-only {when}, because Linux wouldn't let go of it"
+
+    def finish(self, ejected):
+        for path in self.made_read_only:  # as it was
+            run_quiet(["mount", "-o", "remount,rw", path])
+
+
+def take_linux_disc(target, disk=None):
+    """A CD or DVD on Linux: unmounted once if it can be, as ADI always has (it can't be
+    changed either way), with no waiting and no question."""
+    disk = disk or LinuxDisk(target)
+    if disk.let_go(0).free:
+        return Access("let go normally", disk)
+    return Access("read while mounted (a disc can't be changed)", disk)
+
+
 def get(target, job):
     """Gets the disk to ADI on this system (see the top of this file): an Access, or
     None where there's nothing to do."""
@@ -395,6 +612,10 @@ def get(target, job):
         if target.kind == "optical":
             return take_mac_disc(target)
         return take_disk(job, MacDisk(target), budget_for(target))
+    if IS_LINUX:
+        if target.kind == "optical":
+            return take_linux_disc(target)
+        return take_disk(job, LinuxDisk(target), budget_for(target))
     if IS_WIN:
         if target.kind == "optical":  # read where it is, as redumper and the copier expect
             return Access("read while mounted (a disc can't be changed)")
