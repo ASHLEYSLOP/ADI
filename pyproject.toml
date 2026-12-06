@@ -23,6 +23,11 @@ select = [
     "RUF100",                     # noqa comments that no longer suppress anything
 ]
 
+[tool.ruff.lint.per-file-ignores]
+# Command-line scripts for developers: printing is how they talk.
+"packaging/*.py" = ["T201"]
+"tools/*.py" = ["T201"]
+
 [tool.mypy]
 python_version = "3.12"
 files = ["ADI.py", "adi", "tests", "tools", "packaging/fetch_tools.py", "packaging/make_icons.py"]

@@ -361,7 +361,7 @@ def downloads_folder():
 def is_elevated():
     try:
         return bool(shell32.IsUserAnAdmin())
-    except Exception:
+    except Exception:  # ruff: ignore[BLE001] baseline: review in the cleanup
         return False
 
 
@@ -414,5 +414,5 @@ class ElevatedProcess:
     def kill(self):
         try:
             k32.TerminateProcess(self.h, 1)
-        except Exception:
+        except Exception:  # ruff: ignore[BLE001, S110] baseline: review in the cleanup
             pass

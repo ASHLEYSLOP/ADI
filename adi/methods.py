@@ -87,7 +87,7 @@ def run_tool(job, cmd, log_path, parse=None, cwd=None, child_writes_log=False):
             if part.strip() and parse:
                 try:
                     parse(part)
-                except Exception:
+                except Exception:  # ruff: ignore[BLE001, S110] baseline: review in the cleanup
                     pass
         return parts[-1]
 

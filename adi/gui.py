@@ -101,7 +101,7 @@ def dark_mode():
                     ["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"], 5
                 )[1]
             )
-    except Exception:
+    except Exception:  # ruff: ignore[BLE001, S110] baseline: review in the cleanup
         pass
     return False
 
@@ -256,7 +256,7 @@ class App:
                 import ctypes
 
                 ctypes.windll.shcore.SetProcessDpiAwareness(1)
-            except Exception:
+            except Exception:  # ruff: ignore[BLE001, S110] baseline: review in the cleanup
                 pass
         self.root = root = tk.Tk(className="ADI")
         root.title(APP_NAME)
@@ -393,11 +393,11 @@ class App:
         if not p:
             return
         if IS_MAC:
-            subprocess.Popen(["open", "-R", p])
+            subprocess.Popen(["open", "-R", p])  # ruff: ignore[S607] baseline: review in the cleanup
         elif IS_WIN:
-            subprocess.Popen(["explorer", "/select,", os.path.normpath(p)])
+            subprocess.Popen(["explorer", "/select,", os.path.normpath(p)])  # ruff: ignore[S607] baseline: review in the cleanup
         else:
-            subprocess.Popen(["xdg-open", os.path.dirname(p)])
+            subprocess.Popen(["xdg-open", os.path.dirname(p)])  # ruff: ignore[S607] baseline: review in the cleanup
 
     def show_choices(self, targets):
         self.pending = targets
@@ -455,7 +455,7 @@ class App:
         def look():
             try:
                 found = devices.scan(ALLOW_VIRTUAL)
-            except Exception:
+            except Exception:  # ruff: ignore[BLE001] baseline: review in the cleanup
                 found = devices.Scan()
             self.q.put({"type": "scan", "scan": found})
 
@@ -510,7 +510,7 @@ class App:
         except elevate.AuthCancelled:
             self.idle(TEXT["auth"])
             return
-        except Exception:
+        except Exception:  # ruff: ignore[BLE001] baseline: review in the cleanup
             self.idle(TEXT["crash"])
             return
         self.launch, self.job_gen, self.job_done = launch, gen, False

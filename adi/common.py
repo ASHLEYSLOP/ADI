@@ -169,12 +169,15 @@ def downloads_dir():
             from adi import winapi
 
             return winapi.downloads_folder()
-        except Exception:
+        except Exception:  # ruff: ignore[BLE001, S110] baseline: review in the cleanup
             pass
     elif IS_LINUX:
         try:
-            p = subprocess.run(
-                ["xdg-user-dir", "DOWNLOAD"], capture_output=True, text=True, timeout=5
+            p = subprocess.run(  # ruff: ignore[PLW1510] baseline: review in the cleanup
+                ["xdg-user-dir", "DOWNLOAD"],  # ruff: ignore[S607] baseline: review in the cleanup
+                capture_output=True,
+                text=True,
+                timeout=5,
             ).stdout.strip()
             if p and os.path.isdir(p):
                 return p
@@ -186,7 +189,7 @@ def downloads_dir():
 def run_quiet(cmd, timeout=60):
     """Runs a short command and returns (exit code, output). Never raises."""
     try:
-        p = subprocess.run(
+        p = subprocess.run(  # ruff: ignore[PLW1510] baseline: review in the cleanup
             cmd,
             capture_output=True,
             text=True,

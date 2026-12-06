@@ -75,7 +75,7 @@ def launch_worker(args, need_admin):
             f"with prompt {_applescript_string(prompt)} with administrator privileges"
         )
         proc = subprocess.Popen(
-            ["osascript", "-e", script],
+            ["osascript", "-e", script],  # ruff: ignore[S607] baseline: review in the cleanup
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
@@ -88,10 +88,10 @@ def launch_worker(args, need_admin):
             try:
                 return Launch(elevated=winapi.ElevatedProcess(argv))
             except PermissionError:
-                raise AuthCancelled()
+                raise AuthCancelled()  # ruff: ignore[B904] baseline: review in the cleanup
     if need_admin and IS_LINUX and os.geteuid() != 0 and shutil.which("pkexec"):
         proc = subprocess.Popen(
-            ["pkexec", *argv],
+            ["pkexec", *argv],  # ruff: ignore[S607] baseline: review in the cleanup
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,

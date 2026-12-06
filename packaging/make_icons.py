@@ -136,7 +136,8 @@ def main():
                 os.path.join(iconset, f"icon_{size}x{size}@2x.png")
             )
         subprocess.run(
-            ["iconutil", "-c", "icns", iconset, "-o", os.path.join(ASSETS, "icon.icns")], check=True
+            ["iconutil", "-c", "icns", iconset, "-o", os.path.join(ASSETS, "icon.icns")],  # ruff: ignore[S607] baseline: review in the cleanup
+            check=True,
         )
         shutil.rmtree(tmp)
     print("icons written to", os.path.normpath(ASSETS))

@@ -85,7 +85,7 @@ def _read(dev, offset, length):
             if give_up is None:
                 give_up = now + GONE_AFTER_SECONDS
             if now >= give_up:
-                raise DiskGone()
+                raise DiskGone()  # ruff: ignore[B904] baseline: review in the cleanup
             time.sleep(RETRY_PAUSE_SECONDS)
 
 

@@ -122,7 +122,7 @@ def orchestrate(job, methods):
             outcome = method.run(job, out_dir)
         except (Cancelled, DiskGone):
             raise
-        except Exception as e:
+        except Exception as e:  # ruff: ignore[BLE001] baseline: review in the cleanup
             from adi.methods import Outcome
 
             outcome = Outcome("failed", note=f"{type(e).__name__}: {e}")
@@ -267,7 +267,7 @@ def worker_main(argv):
         link.send({"type": "error", "code": "gone"})
     except UserError as e:
         link.send({"type": "error", "code": e.code, "detail": e.detail})
-    except Exception:
+    except Exception:  # ruff: ignore[BLE001] baseline: review in the cleanup
         link.send({"type": "error", "code": "crash", "detail": traceback.format_exc()})
     finally:
         link.close()

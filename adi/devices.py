@@ -80,7 +80,7 @@ def find_greaseweazles():
 
 def _plist(cmd):
     try:
-        out = subprocess.run(cmd, capture_output=True, timeout=30).stdout
+        out = subprocess.run(cmd, capture_output=True, timeout=30).stdout  # ruff: ignore[PLW1510] baseline: review in the cleanup
         return plistlib.loads(out) if out else {}
     except (OSError, subprocess.SubprocessError, plistlib.InvalidFileException):
         return {}
@@ -292,5 +292,5 @@ def eject(target):
             from adi import winapi
 
             winapi.eject(target.id)
-        except Exception:
+        except Exception:  # ruff: ignore[BLE001, S110] baseline: review in the cleanup
             pass

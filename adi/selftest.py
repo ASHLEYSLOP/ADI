@@ -30,7 +30,7 @@ def self_test(args):
         nonlocal ok
         try:
             lines.append(f"ok    {label}: {fn()}")
-        except Exception as e:
+        except Exception as e:  # ruff: ignore[BLE001] baseline: review in the cleanup
             ok = False
             lines.append(f"FAIL  {label}: {type(e).__name__}: {e}")
 
@@ -55,7 +55,7 @@ def self_test(args):
         env = dict(os.environ)
         if IS_MAC:  # it must find its own libraries, not lean on the ones in macOS
             env["DYLD_FALLBACK_LIBRARY_PATH"] = work
-        p = subprocess.run(
+        p = subprocess.run(  # ruff: ignore[PLW1510] baseline: review in the cleanup
             [exe, "--version"],
             capture_output=True,
             text=True,
@@ -83,7 +83,7 @@ def self_test(args):
         import greaseweazle
 
         log = os.path.join(tempfile.mkdtemp(), "gw.txt")
-        subprocess.run(
+        subprocess.run(  # ruff: ignore[PLW1510] baseline: review in the cleanup
             self_command("--gw", log, "read", "--help"),
             timeout=60,
             stdin=subprocess.DEVNULL,
