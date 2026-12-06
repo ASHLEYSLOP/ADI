@@ -208,25 +208,33 @@ def everyone(disk, answer):
 
 
 def ask(job, disk, app, judged, began, clock):
-    """Asks once about the app holding the disk, trying again while the question is
-    open, and does what the person chose."""
+    """Asks about the app holding the disk, trying again while the question is open,
+    and does what the person chose. If the app lets go while it's open, the question
+    goes away: the disk is free, or held only by helpers or nobody, and taken."""
+
+    def try_again():
+        """ "free", "no apps" (only helpers or nobody hold it now), or "" (an app does)."""
+        nonlocal judged
+        answer = disk.let_go(TRY_AT_LEAST)
+        if answer.free:
+            return "free"
+        judged = [judge(h) for h in everyone(disk, answer)]  # [] is nobody
+        return "" if any(j.kind == "app" for j in judged) else "no apps"
+
     while True:
-        choice = job.ask_busy(app.name, app.why, lambda: disk.let_go(TRY_AT_LEAST).free)
+        choice = job.ask_busy(app.name, app.why, try_again)
         log.info("asked about %s: %s", app.name, choice)
+        if choice == "retry":
+            choice = try_again() or "ask"
         if choice == "free":
             return Access(disk.let_go_words(clock() - began), disk)
+        if choice == "no apps":
+            return Access(disk.take(judged, clock() - began), disk)
         if choice == "cancel":
             raise Cancelled()
         if choice == "anyway":
             return Access(disk.take(judged, clock() - began, chosen=True), disk)
-        answer = disk.let_go(TRY_AT_LEAST)  # "retry"
-        if answer.free:
-            return Access(disk.let_go_words(clock() - began), disk)
-        judged = [judge(h) for h in everyone(disk, answer)] or judged
-        apps = [j for j in judged if j.kind == "app"]
-        if not apps:  # only the system's helpers now
-            return Access(disk.take(judged, clock() - began), disk)
-        app = apps[0]
+        app = next(j for j in judged if j.kind == "app")  # still held by an app: ask
 
 
 # ---------------------------------------------------------------- Mac

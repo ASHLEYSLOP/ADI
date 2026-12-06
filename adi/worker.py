@@ -140,11 +140,11 @@ class Job:
     def cancelled(self):
         return self.link.cancel.is_set()
 
-    def ask_busy(self, app, why, free_now):
+    def ask_busy(self, app, why, try_again):
         """Asks the person what to do about `app` using the disk: returns "anyway",
-        "retry" or "cancel", or "free" if `free_now()`, tried every ASK_RETRY seconds
-        while the question is open, says the disk has been let go of (the window then
-        takes the question away)."""
+        "retry" or "cancel". `try_again()` is called every ASK_RETRY seconds while the
+        question is open; if it says anything ("free", say), the window takes the
+        question away and that's returned."""
         self._questions += 1
         asked = self._questions
         self.link.send({"type": "busy", "id": asked, "app": app, "why": why})
@@ -153,10 +153,11 @@ class Job:
                 answer = self.link.answers.get(timeout=access.ASK_RETRY)
             except queue.Empty:
                 self.check_cancel()
-                if free_now():
+                over = try_again()
+                if over:
                     self._check_cancelled_meanwhile(asked)
                     self.link.send({"type": "busy_over", "id": asked})
-                    return "free"
+                    return over
                 continue
             if answer.get("id") == asked and answer.get("choice") in ("anyway", "retry", "cancel"):
                 return answer["choice"]

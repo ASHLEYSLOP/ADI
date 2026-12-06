@@ -176,14 +176,15 @@ class Asker(Job):
         self.link, self.choices, self.asked = FakeLink(), list(choices), []
         self._last = (None, 0.0)
 
-    def ask_busy(self, app, why, free_now):
+    def ask_busy(self, app, why, try_again):
         self.asked.append((app, why))
         while self.choices:
             choice = self.choices.pop(0)
             if choice != "wait":
                 return choice
-            if free_now():
-                return "free"
+            over = try_again()
+            if over:
+                return over
         raise AssertionError("asked more than expected")
 
     def statuses(self):
@@ -267,6 +268,23 @@ def test_try_again_takes_it_from_helpers_without_asking_again(monkeypatch):
     job = Asker(["retry"])
     got, _ = take(job, MacDisk(FLOPPY))
     assert len(job.asked) == 1 and got.words.startswith("taken from Spotlight")
+
+
+def test_try_again_with_nobody_left_takes_it_without_asking_again(monkeypatch):
+    # Terminal let go, and the disk is held by nobody named (a slow or worn disk).
+    Mac(monkeypatch, [(1, TERMINAL)] * WHOLE_WAIT + [(-1, TIMED_OUT)])
+    job = Asker(["retry"])
+    got, _ = take(job, MacDisk(FLOPPY))
+    assert len(job.asked) == 1
+    assert got.words == "macOS wouldn't let go, possibly because of read errors; read anyway"
+
+
+def test_the_question_goes_when_only_helpers_are_left(monkeypatch):
+    # Terminal let go while the question was open, but Spotlight still holds the disk.
+    Mac(monkeypatch, [(1, TERMINAL)] * WHOLE_WAIT + [(1, SPOTLIGHT)])
+    job = Asker(["wait"])
+    got, _ = take(job, MacDisk(FLOPPY))
+    assert len(job.asked) == 1 and got.words.startswith("taken from Spotlight after")
 
 
 def test_cancel_stops_before_reading(monkeypatch):
@@ -424,7 +442,7 @@ def test_the_question_is_sent_and_its_answer_returned(tmp_path):
     link = FakeLink()
     job = Job(FLOPPY, link, str(tmp_path), "GAME")
     threading.Timer(0.1, link.answers.put, [{"type": "answer", "id": 1, "choice": "retry"}]).start()
-    assert job.ask_busy("Terminal", "why", lambda: False) == "retry"
+    assert job.ask_busy("Terminal", "why", lambda: "") == "retry"
     assert link.sent[-1] == {"type": "busy", "id": 1, "app": "Terminal", "why": "why"}
 
 
@@ -433,7 +451,7 @@ def test_an_answer_to_an_old_question_is_ignored(tmp_path, monkeypatch):
     link = FakeLink()
     link.answers.put({"type": "answer", "id": 7, "choice": "anyway"})
     job = Job(FLOPPY, link, str(tmp_path), "GAME")
-    frees = iter([False, True])
+    frees = iter(["", "free"])
     assert job.ask_busy("Terminal", "", lambda: next(frees)) == "free"
     assert link.sent[-1] == {"type": "busy_over", "id": 1}
 
@@ -444,14 +462,14 @@ def test_cancel_while_the_disk_is_let_go_still_stops(tmp_path, monkeypatch, stop
     link = FakeLink()
     job = Job(FLOPPY, link, str(tmp_path), "GAME")
 
-    def free_now():  # Cancel is clicked while this try runs, and it works
+    def try_again():  # Cancel is clicked while this try runs, and it works
         link.answers.put({"type": "answer", "id": 1, "choice": "cancel"})
         if stop_too:
             link.cancel.set()
-        return True
+        return "free"
 
     with pytest.raises(Cancelled):
-        job.ask_busy("Terminal", "", free_now)
+        job.ask_busy("Terminal", "", try_again)
 
 
 def test_stop_is_heard_while_asking(tmp_path, monkeypatch):
@@ -460,7 +478,7 @@ def test_stop_is_heard_while_asking(tmp_path, monkeypatch):
     link.cancel.set()
     job = Job(FLOPPY, link, str(tmp_path), "GAME")
     with pytest.raises(Cancelled):
-        job.ask_busy("Terminal", "", lambda: False)
+        job.ask_busy("Terminal", "", lambda: "")
 
 
 # ---------------------------------------------------------------- Windows, replayed
