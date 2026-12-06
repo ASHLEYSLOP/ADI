@@ -161,9 +161,17 @@ Each system does it its own way:
 
 ADI won't image the disk it's running from (`access.runs_from`).
 
-Not done yet: stopping the system mounting disks in the picked drive at all, which
-would also stop macOS checking (and so writing to) a FAT disk before ADI sees it.
-That needs new native code, and is a separate change.
+Not done yet, each a separate change:
+
+- Stopping the system mounting disks in the picked drive at all, which would also
+  stop macOS checking (and so writing to) a FAT disk before ADI sees it. That needs
+  new native code.
+- On Windows only the picked volume (E:) is locked, though the whole device may be
+  read (`\\.\PhysicalDriveN`). A second partition on the same card (F:) stays
+  writable during the read. Mac and Linux cover the whole disk.
+- If the window has to end a worker that's gone quiet while closing
+  (`gui.close_if_stuck`), the disk isn't put back: a Linux disk stays read-only and
+  a Mac disk unmounted until it's taken out. Cancel and Stop do put it back.
 
 ## CDs with more than a data track
 
