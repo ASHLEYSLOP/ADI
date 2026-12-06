@@ -1132,3 +1132,30 @@ def test_a_stopped_data_track_copy_says_the_disc_has_more(worker_env, monkeypatc
         "Missing: The disc also has 11 audio tracks, which this copy doesn't have. It was "
         "stopped at sector 15,000 of 300,000" in flat(receipt_of(work, result))
     )
+
+
+def test_a_data_track_copy_isnt_tried_after_a_clean_one(worker_env, monkeypatch):
+    work, _, _ = worker_env
+    monkeypatch.setattr(disc, "read_layout", lambda target: Layout(12, 11, 1))
+    chain = [
+        Scripted("redumper", Outcome("failed")),
+        DataCopy("first", Outcome("complete")),
+        DataCopy("second", Outcome("complete")),
+    ]
+    monkeypatch.setattr(worker, "chain_for", lambda target: chain)
+    result = run_job(CD, FakeLink(), ARGS)
+    assert not chain[2].ran
+    receipt = flat(receipt_of(work, result))
+    assert "Made with: first" in receipt and "3. second: skipped (it reads only the data" in receipt
+
+
+def test_a_data_track_copy_is_still_tried_after_one_with_unreadable_parts(worker_env, monkeypatch):
+    monkeypatch.setattr(disc, "read_layout", lambda target: Layout(12, 11, 1))
+    chain = [
+        Scripted("redumper", Outcome("failed")),
+        DataCopy("first", Outcome("partial", bad_bytes=4096)),
+        DataCopy("second", Outcome("complete")),
+    ]
+    monkeypatch.setattr(worker, "chain_for", lambda target: chain)
+    run_job(CD, FakeLink(), ARGS)
+    assert chain[2].ran

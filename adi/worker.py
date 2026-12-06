@@ -266,15 +266,14 @@ CANT_DO_BETTER = "it reads only the data track, so it couldn't do better than th
 
 def cant_do_better(job, method):
     """True if `method` can't beat the best copy so far, so isn't worth the time: it
-    reads only a CD's data track, and there's already a copy with the tracks it
-    can't read."""
+    reads only a CD's data track, and there's already either a copy with the tracks
+    it can't read, or a copy of the data track with nothing unreadable."""
     best = best_of(job.attempts)
-    return bool(
-        best
-        and not best.lacks_tracks
-        and method.copies_only_data_track(job.target)
-        and job.beyond_data_track()
-    )
+    if not (best and method.copies_only_data_track(job.target)):
+        return False
+    if best.lacks_tracks:
+        return best.bad_bytes == 0
+    return bool(job.beyond_data_track())
 
 
 def judge_data_copy(job, outcome):
