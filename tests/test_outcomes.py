@@ -858,6 +858,29 @@ def test_an_error_while_finishing_keeps_what_was_read_as_cancelled(worker_env, m
     assert ejected == []
 
 
+@pytest.mark.parametrize(
+    ("target", "words"),
+    [
+        (ZIP, "Nothing: every part of the disk was read."),
+        (FLOPPY, "Nothing: flux was captured on every track."),
+    ],
+)
+def test_an_error_while_finishing_a_whole_image_doesnt_say_parts_are_missing(
+    worker_env, monkeypatch, target, words
+):
+    # Only the receipt went wrong, so the image is whole. Its receipt used to say
+    # "About some could not be read" (or, for flux, that tracks were missing).
+    work, _, _ = worker_env
+    monkeypatch.setattr(worker, "chain_for", lambda t: [Writes("first", Outcome("complete"))])
+    full = OSError(28, "No space left on device")
+    monkeypatch.setattr(worker, "write_receipt", fails_once(worker.write_receipt, full))
+    result = run_job(target, FakeLink(), ARGS)
+    assert result["stopped"] == "error" and result["status"] == "complete"
+    receipt = flat(receipt_of(work, result))
+    assert f"Missing: {words}" in receipt
+    assert "could not be read" not in receipt and "tracks are missing" not in receipt
+
+
 def test_when_no_receipt_can_be_written_a_short_one_says_so(worker_env, monkeypatch):
     work, _, _ = worker_env
     chain = [Writes("first", Outcome("partial", bad_bytes=512))]

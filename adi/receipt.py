@@ -100,7 +100,10 @@ def write_receipt(folder, info, on_progress=None):
         lines.append(f"Image type:    {info['description']}")
         if info.get("stopped"):
             lines += field("Result:", STOPPED[info["stopped"]].format(error=info.get("error")))
-            lines += field("Missing:", info.get("missing") or unread(info, t))
+            if info["status"] == Status.COMPLETE:  # it went wrong after the whole disk was read
+                lines += field("Missing:", nothing_missing(t))
+            else:
+                lines += field("Missing:", info.get("missing") or unread(info, t))
         elif info["status"] == Status.PARTIAL and info.get("missing"):
             lines += field("Result:", f"INCOMPLETE. {info['missing']}")
         elif info["status"] == Status.COMPLETE and t.kind == "flux" and info.get("decoded"):
@@ -167,6 +170,12 @@ def write_receipt(folder, info, on_progress=None):
         f.write("\n".join(lines))
     flush_to_disk(path)
     return path
+
+
+def nothing_missing(target):
+    if target.kind == "flux":
+        return "Nothing: flux was captured on every track."
+    return "Nothing: every part of the disk was read."
 
 
 def unread(info, target):
