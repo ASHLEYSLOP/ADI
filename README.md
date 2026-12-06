@@ -1,4 +1,4 @@
-<img src="assets/icon-256.png" alt="ADI's icon: a CD behind a floppy disk" width="128" align="right">
+![Ashley's Disk Imager: one button makes a full image of a floppy, CD, DVD, Zip disk or memory card. Free for Mac, Windows and Linux.](assets/social-preview.png)
 
 # ADI (Ashley's Disk Imager)
 
