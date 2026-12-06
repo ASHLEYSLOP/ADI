@@ -25,6 +25,7 @@ from adi.common import (
     human_size,
     resource_root,
     run_quiet,
+    work_parent,
 )
 
 # For testing without real drives: ADI_DEV_ALLOW_VIRTUAL=1 offers attached disk images,
@@ -577,7 +578,12 @@ class App:
             self.idle(TEXT["crash"])
 
     def finish(self, msg):
-        status, src, name = msg["status"], msg["path"], msg["name"]
+        status = msg.get("status")
+        try:
+            src, name = check_result(msg.get("path"), msg.get("name"))
+        except ValueError:
+            self.idle(TEXT["crash"])
+            return
         try:
             dest, in_home = place(src, name)
         except OSError as e:
@@ -586,9 +592,7 @@ class App:
                 f"({e.strerror or e}). It's in {src}."
             )
             return
-        work = os.path.dirname(src)
-        if os.path.basename(work).startswith("ADI-"):
-            shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(os.path.dirname(src), ignore_errors=True)  # the emptied ADI-xxxx folder
         where = (
             "your Downloads folder"
             if not in_home
@@ -642,8 +646,40 @@ class App:
         self.root.mainloop()
 
 
+def is_plain_name(name):
+    """True for a file or folder name that can't lead out of the folder it's put in."""
+    return isinstance(name, str) and name not in ("", ".", "..") and os.path.basename(name) == name
+
+
+def same_folder(a, b):
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
+def check_result(path, name):
+    """The folder a worker's "done" names, as (path, name), if our worker could have made it.
+
+    The worker builds <work parent>/ADI-xxxx/<name> and, on Mac and Linux, gives it to
+    the signed-in person. Anything else raises ValueError, so a connection that
+    somehow got the job's token still can't make the window move other files.
+    """
+    if not isinstance(path, str) or not is_plain_name(name) or os.path.basename(path) != name:
+        raise ValueError(f"not a result folder: {path!r}, {name!r}")
+    work = os.path.dirname(path)
+    if not os.path.basename(work).startswith("ADI-") or not same_folder(
+        os.path.dirname(work), work_parent(tempfile.gettempdir())
+    ):
+        raise ValueError(f"not in a work folder: {path!r}")
+    if os.path.islink(work) or os.path.islink(path) or not os.path.isdir(path):
+        raise ValueError(f"not a real folder: {path!r}")
+    if not IS_WIN and os.lstat(work).st_uid != os.getuid():
+        raise ValueError(f"made by someone else: {path!r}")
+    return path, name
+
+
 def place(src, name):
     """Moves the finished folder into Downloads, or ~/Disk Images if that isn't allowed."""
+    if not is_plain_name(name):
+        raise ValueError(f"not a plain folder name: {name!r}")
     homes = [downloads_dir(), os.path.join(os.path.expanduser("~"), "Disk Images")]
     last_error: PermissionError | None = None
     for i, parent in enumerate(homes):

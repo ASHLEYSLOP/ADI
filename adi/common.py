@@ -8,6 +8,7 @@ import platform
 import re
 import subprocess
 import sys
+import tempfile
 from dataclasses import asdict, dataclass, field
 
 from adi import __version__
@@ -161,6 +162,15 @@ def redumper_version():
             return f.read().strip()
     except OSError:
         return "unknown version"
+
+
+def work_parent(requested=""):
+    """The folder the worker makes its private ADI-xxxx work folder in."""
+    if IS_MAC:
+        return "/private/tmp"
+    if IS_LINUX:
+        return "/var/tmp"  # on disk, unlike /tmp on many systems
+    return requested or tempfile.gettempdir()
 
 
 def downloads_dir():

@@ -20,8 +20,6 @@ import traceback
 
 from adi import devices
 from adi.common import (
-    IS_LINUX,
-    IS_MAC,
     IS_WIN,
     Cancelled,
     DiskGone,
@@ -31,6 +29,7 @@ from adi.common import (
     os_description,
     safe_name,
     stamp,
+    work_parent,
 )
 from adi.methods import NO_INDEX_PATTERN, chain_for
 from adi.receipt import write_receipt
@@ -184,14 +183,8 @@ def finalize(job, best, attempts, started):
     return status, final, name
 
 
-def make_work_dir(work_parent):
-    if IS_MAC:
-        parent = "/private/tmp"
-    elif IS_LINUX:
-        parent = "/var/tmp"  # on disk, unlike /tmp on many systems
-    else:
-        parent = work_parent or tempfile.gettempdir()
-    return tempfile.mkdtemp(prefix="ADI-", dir=parent)
+def make_work_dir(requested_parent):
+    return tempfile.mkdtemp(prefix="ADI-", dir=work_parent(requested_parent))
 
 
 def needed_space(target):
