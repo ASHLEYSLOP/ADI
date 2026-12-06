@@ -85,7 +85,8 @@ def chain_for(target):
 
 # How long a tool may go without printing anything before it counts as stuck. A drive
 # retrying a bad sector can be silent for a long time, so this is generous; each
-# method can set its own.
+# method can set its own. All the limits are guesses, still to be checked on real
+# drives with damaged disks (see SMOKE_TEST.md).
 QUIET_LIMIT = 10 * 60
 
 
@@ -275,7 +276,7 @@ class Redumper(Method):
 
     id = "redumper"
     title = "redumper"
-    quiet_limit = 20 * 60  # the drive's own retries on a scratched CD can take minutes
+    quiet_limit = 20 * 60  # a guess: the drive's own retries on a scratched CD take minutes
 
     def available(self, target):
         return target.kind == "optical" and find_redumper() is not None
@@ -643,8 +644,9 @@ def gw_versions(log_path):
 class GreaseweazleRead(Method):
     """A raw magnetic flux read through a Greaseweazle: every bit, any format."""
 
-    # gw prints a line per track, about one a second. Much longer than this and the
-    # Greaseweazle has stopped answering: gw waits on its serial port with no timeout.
+    # gw prints a line per track, about one a second. Much longer than this (a guess,
+    # see QUIET_LIMIT) and the Greaseweazle has stopped answering: gw waits on its
+    # serial port with no timeout.
     quiet_limit = 2 * 60
     # Which tracks to read: gw's own default for a PC drive, said out loud so the
     # description and the progress bar follow from it.
