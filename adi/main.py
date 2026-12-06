@@ -66,6 +66,11 @@ def stop_on_input():
     Windows has no Ctrl-C to send to a program without a window, so there the worker
     stops gw by writing a line to it (methods.stop). Ctrl-C makes gw turn the drive
     off and save the tracks it has read.
+
+    interrupt_main() only raises it when gw's own code runs again, so a gw stuck in a
+    serial read with no timeout isn't stopped by it. And with nothing on stdin (no
+    pipe, or one already closed) it stops gw at once: only run_tool sets the
+    variable, and it always gives a pipe.
     """
     try:
         os.read(0, 1)  # waits for the line, or for the pipe to close

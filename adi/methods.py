@@ -256,7 +256,9 @@ def stop(proc):
     Ctrl-C lets a tool tidy up: Greaseweazle turns the drive motor off and saves the
     tracks it has read. Windows has no Ctrl-C to send to a program without a window,
     so there ADI's --gw role is sent a line instead, which it takes as Ctrl-C
-    (main.stop_on_input), and any other tool is ended straight away.
+    (main.stop_on_input), and any other tool is ended straight away. That Ctrl-C
+    only lands when gw's Python runs again, so a gw stuck waiting on its serial port
+    (it sets no timeout) is ended outright after 5 s, and its tracks are lost.
     """
     asked = True
     if not IS_WIN:
@@ -845,8 +847,9 @@ class GreaseweazleRead(Method):
         return outcome
 
     def stopped(self, job, out):
-        # Stopped with Ctrl-C, gw saves the tracks it has read (not on Windows, where
-        # it can only be ended outright).
+        # Stopped with Ctrl-C, gw saves the tracks it has read (on Windows the Ctrl-C
+        # goes through its stdin: see stop() and main.stop_on_input). Ended outright,
+        # or after an error of its own, gw deletes the file, so there's nothing.
         scp = os.path.join(out, job.base + ".scp")
         if not os.path.exists(scp) or os.path.getsize(scp) == 0:
             return None

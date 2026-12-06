@@ -52,7 +52,9 @@ never changes the disk, but anything that app was saving to it could be lost.
 
 **Stopping:** click **Stop** under the progress bar, or close the window. ADI keeps what it has read
 so far in a folder whose name ends in **CANCELLED**, and its receipt says what's missing. The same
-happens if the disk is taken out, or something goes wrong partway.
+happens if the disk is taken out, or something goes wrong partway, except with a Greaseweazle: its
+own software deletes what it read when a read fails (say the disk is taken out or the Greaseweazle
+unplugged), so then nothing is kept.
 
 ## What you get
 Each folder has the image and **About this image.txt**: the disk, the drive, the date, which method
@@ -74,8 +76,10 @@ was read:
   unreadable sectors with zeros and lists them in `… unreadable sectors.txt`. ddrescue (Linux) lists
   them in its own map file. dd (Linux) fills them with zeros but can't list them.
 - **redumper** counts the CD's bad sectors in the receipt.
-- **A Greaseweazle** read that stops early keeps the tracks it had read. The receipt says which are
-  missing.
+- **A Greaseweazle** read that you stop keeps the tracks it had read, and the receipt says which
+  are missing. So does one that hangs, which ADI stops after 2 minutes on a Mac or Linux; its
+  receipt says only that tracks are missing. On Windows a hung read can't be stopped gently, so
+  nothing is kept. A read that fails, such as when the disk is taken out, keeps nothing either.
 
 A CD copied by ADI's copier, hdiutil, ddrescue or dd has only its data track. If the disc also has
 audio tracks, more tracks or more sessions, that copy is marked INCOMPLETE too, and the receipt says

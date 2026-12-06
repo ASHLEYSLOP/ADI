@@ -6,8 +6,9 @@
 - **A Stop button**, small, under the progress bar.
 - **What was read is kept.** If you click Stop, close the window, take the disk
   out, or something goes wrong partway, everything ADI had read is saved in a folder
-  whose name ends in CANCELLED. Its receipt says what's missing. That includes a
-  Greaseweazle read on Windows.
+  whose name ends in CANCELLED. Its receipt says what's missing. A Greaseweazle read
+  is kept when you stop it (now on Windows too), and when it hangs on a Mac or Linux;
+  when it fails, Greaseweazle's own software deletes what it read.
 - **CDs with music tracks.** A copy of only a CD's data track is no longer called
   complete when the disc also has audio tracks, more tracks or more sessions. The
   copy with every track is kept as the main image, and the receipt says what the

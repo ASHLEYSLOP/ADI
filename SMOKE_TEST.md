@@ -34,8 +34,13 @@ waiting on a drive that has hung.
       still, and the drive.
 - [ ] Read a damaged floppy with the copier (a USB floppy drive) and the same disk
       with a Greaseweazle. Write down the longest pauses.
-- [ ] Unplug a Greaseweazle partway through a read. ADI should give up within about
-      2 minutes and keep what was read.
+- [ ] Unplug a Greaseweazle partway through a read. Greaseweazle's software deletes
+      what it read when that happens, so ADI should say the read failed, at once,
+      and not hang.
+- [ ] Make a Greaseweazle read hang (take the power from the drive but leave the
+      Greaseweazle plugged in). Write down whether gw fails at once or goes quiet.
+      If it goes quiet, ADI should stop it within about 2 minutes and, on a Mac or
+      Linux, keep the tracks read. On Windows they're expected to be lost.
 
 ## CDs with audio tracks (ADI-001, ADI-006)
 
@@ -85,7 +90,11 @@ receipt's count of bad sectors will be wrong.
       the tracks read so far, and the receipt should say "Every track after cylinder
       X, side Y." The drive's motor should stop. Windows has no Ctrl-C for a program
       without a window, so there ADI tells Greaseweazle to stop another way, which
-      only the automated tests have tried.
+      only the automated tests have tried, and never in the built app.
+- [ ] On Windows, in the built app (ADI.exe, which starts a second copy of itself to
+      read): stop a Greaseweazle read, check the .scp was kept, then click Make Image
+      again at once. The new read should start, so the old one has let go of the COM
+      port, and Task Manager shouldn't show an ADI process left over from it.
 - [ ] Take a disk out of a USB floppy drive partway through. The window should say
       "The disk was taken out before I finished", and the folder should keep what
       was read.

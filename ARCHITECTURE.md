@@ -94,7 +94,14 @@ If anything was read, it's kept (`worker.run_job`):
 
 - **Stop**, or closing the window: the method stops its tool, and its `stopped()`
   says what's missing. The folder's name ends in CANCELLED.
-- **The disk is taken out**, or the drive stops answering: the same.
+- **The disk is taken out**, or the drive stops answering: the same, except for a
+  Greaseweazle read. gw (v1.23, `Image.__exit__`) keeps its .scp only on success or
+  Ctrl-C and deletes it on any other error, so a disk taken out ("No Index") or a
+  Greaseweazle unplugged leaves nothing to keep. A read that hangs is stopped with
+  Ctrl-C after `quiet_limit` and keeps its tracks on a Mac or Linux. On Windows the
+  stop (`main.stop_on_input`) lands only when gw's Python runs again, and gw waits
+  on its serial port with no timeout, so a hung read is ended outright 5 s later
+  and nothing is kept.
 - **Something goes wrong late**: `worker.finish_after_error` builds what it can.
   If even that fails, the window is told where the work folder is.
 
