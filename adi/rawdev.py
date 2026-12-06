@@ -38,6 +38,26 @@ def open_device(path, kind):
     return PosixDevice(path, kind)
 
 
+# Windows' MEDIA_TYPE values for media whose cylinders, heads and sectors are made up.
+UNKNOWN_MEDIA, REMOVABLE_MEDIA, FIXED_MEDIA = 0, 11, 12
+
+
+def size_from_geometry(geometry):
+    """A Windows drive's size from its DISK_GEOMETRY, or 0 if that wouldn't be exact.
+
+    A floppy's (and a SuperDisk's) cylinders, heads and sectors are its real layout,
+    so their product is its size. Anything else reports a layout made up to fit, with
+    the cylinders rounded down, so the product can be smaller than the disk and the
+    image would be cut short without anyone knowing. Failing is better than that.
+    """
+    if not geometry or len(geometry) < 24:
+        return 0
+    cylinders, media_type, heads, sectors, sector_size = struct.unpack_from("<qIIII", geometry)
+    if media_type in (UNKNOWN_MEDIA, REMOVABLE_MEDIA, FIXED_MEDIA):
+        return 0
+    return cylinders * heads * sectors * sector_size
+
+
 class PosixDevice:
     def __init__(self, path, kind):
         self.path = path

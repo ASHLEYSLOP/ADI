@@ -1,4 +1,5 @@
 import os
+import struct
 
 import pytest
 
@@ -100,3 +101,23 @@ def test_an_empty_usb_floppy_drive_on_linux_is_called_a_floppy_drive(monkeypatch
     found = devices.Scan()
     devices._scan_linux(found)
     assert found.empty_drives == [devices.EMPTY_FLOPPY, devices.EMPTY_OTHER]
+
+
+def geometry(cylinders, media_type, heads, sectors, sector_size=512):
+    """The DISK_GEOMETRY Windows' IOCTL_DISK_GET_DRIVE_GEOMETRY returns."""
+    return struct.pack("<qIIII", cylinders, media_type, heads, sectors, sector_size)
+
+
+def test_a_floppys_size_comes_from_its_layout():
+    assert rawdev.size_from_geometry(geometry(80, 2, 2, 18)) == 1_474_560  # F3_1Pt44_512
+    assert rawdev.size_from_geometry(geometry(963, 13, 8, 32)) == 126_222_336  # LS-120
+
+
+@pytest.mark.parametrize("media_type", [0, 11, 12])  # unknown, removable, fixed
+def test_a_made_up_layout_gives_no_size_rather_than_a_short_one(media_type):
+    # A Zip or card's cylinders are rounded down to fit, so the product is too small.
+    assert rawdev.size_from_geometry(geometry(95, media_type, 64, 32)) == 0
+
+
+def test_a_short_answer_gives_no_size():
+    assert rawdev.size_from_geometry(b"\0" * 8) == 0 and rawdev.size_from_geometry(None) == 0

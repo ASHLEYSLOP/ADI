@@ -11,6 +11,7 @@ import sys
 from ctypes import wintypes
 
 from adi.common import data_sector
+from adi.rawdev import size_from_geometry
 
 # Only ever imported on Windows; this also tells the type checker to skip it elsewhere.
 assert sys.platform == "win32"
@@ -275,7 +276,7 @@ class RawWinDevice:
         self.size = self._size()
         if not self.size:
             self.close()
-            raise OSError(f"could not tell how big {path} is")
+            raise OSError(f"could not tell exactly how big {path} is, so didn't guess")
         # Page-aligned buffer: some drives refuse unaligned reads.
         self.buf = k32.VirtualAlloc(None, self.MAX_READ, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)
 
@@ -295,11 +296,8 @@ class RawWinDevice:
         out = ioctl(self.h, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, outsize=256)
         if out and len(out) >= 32:
             return struct.unpack_from("<q", out, 24)[0]
-        out = ioctl(self.h, IOCTL_DISK_GET_DRIVE_GEOMETRY, outsize=24)
-        if out and len(out) >= 24:
-            cyl, _media, tpc, spt, bps = struct.unpack_from("<qIIII", out)
-            return cyl * tpc * spt * bps
-        return 0
+        # Last, a floppy's layout (only exact for floppies: see size_from_geometry).
+        return size_from_geometry(ioctl(self.h, IOCTL_DISK_GET_DRIVE_GEOMETRY, outsize=24))
 
     def read_at(self, offset, length):
         if length > self.MAX_READ:
