@@ -75,7 +75,7 @@ HELPERS = {
     "QuickLookSatellite": "Quick Look",
     "com.apple.quicklook.ThumbnailsAgent": "Quick Look",
     "fseventsd": "macOS",
-    "revisionsd": "macOS",
+    "revisiond": "macOS",  # document versions
     "photolibraryd": "Photos (in the background)",
     "photoanalysisd": "Photos (in the background)",
     "mediaanalysisd": "Photos (in the background)",

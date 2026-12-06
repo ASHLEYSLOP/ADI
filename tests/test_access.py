@@ -92,6 +92,12 @@ def test_a_helper_writing_its_own_files_is_still_a_helper():
     assert judge(Holder(301, "mds_stores", writing=True)) == Judged("helper", "Spotlight")
 
 
+def test_macos_keeping_document_versions_is_a_helper():
+    # revisiond keeps .DocumentRevisions-V100 open on an HFS+ disk.
+    daemon = "/System/Library/PrivateFrameworks/GenerationalStorage.framework/Versions/A/Support"
+    assert judge(Holder(423, daemon + "/revisiond")) == Judged("helper", "macOS")
+
+
 def test_a_file_manager_writing_is_someone_copying_files_onto_the_disk():
     assert judge(Holder(9, "/usr/bin/nautilus", writing=True)) == Judged("app", "Files")
     assert judge(Holder(9, "/usr/bin/nautilus")) == Judged("helper", "Files")
