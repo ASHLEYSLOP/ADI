@@ -40,7 +40,7 @@ def scan(allow_virtual=False):
 
 def revalidate(target, allow_virtual=False):
     """Checks the disk is still there and still removable, right before imaging."""
-    if target.kind == "flux" or target.extra.get("path"):
+    if target.kind == "flux":
         return target
     for t in scan(allow_virtual).targets:
         if t.id == target.id and t.kind == target.kind:
@@ -272,7 +272,7 @@ def _prepare_linux(target):
 
 def prepare(target):
     """Unmounts the disk so nothing else touches it while we read it."""
-    if target.kind == "flux" or target.extra.get("path"):
+    if target.kind == "flux":
         return
     if IS_MAC:
         _prepare_mac(target)
@@ -281,7 +281,7 @@ def prepare(target):
 
 
 def eject(target):
-    if target.kind == "flux" or target.extra.get("path") or target.extra.get("virtual"):
+    if target.kind == "flux" or target.extra.get("virtual"):
         return
     if IS_MAC:
         run_quiet(["diskutil", "eject", target.id])

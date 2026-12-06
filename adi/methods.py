@@ -402,7 +402,6 @@ class HdiutilCopy(Method):
         return (
             IS_MAC
             and target.kind in ("optical", "removable")
-            and not target.extra.get("path")
             and shutil.which("hdiutil") is not None
         )
 

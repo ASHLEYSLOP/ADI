@@ -1,7 +1,9 @@
 import os
 
+import pytest
+
 from adi import devices, methods, rawdev
-from adi.common import Target
+from adi.common import Target, UserError
 from adi.methods import RescueCopy, prepare_redumper
 from adi.worker import Job
 from tests.test_rescue import FakeDevice, make
@@ -36,7 +38,7 @@ def test_mac_redumper_copy_keeps_the_app_bundle_layout(tmp_path, monkeypatch):
 
 
 def rescue_job(tmp_path, kind):
-    target = Target(kind=kind, id="disk9", name="CD or DVD", extra={"path": "unused"})
+    target = Target(kind=kind, id="disk9", name="CD or DVD")
     work = tmp_path / "work"
     work.mkdir()
     return Job(target, FakeLink(), str(work), "GAME")
@@ -44,6 +46,7 @@ def rescue_job(tmp_path, kind):
 
 def test_rescue_copy_names_raw_cd_sectors_bin(tmp_path, monkeypatch):
     dev = FakeDevice(make(2352 * 100), sector_size=2352)
+    monkeypatch.setattr(rawdev, "device_path", lambda target, variant="primary": "unused")
     monkeypatch.setattr(rawdev, "open_device", lambda path, kind: dev)
     out = tmp_path / "out"
     out.mkdir()
@@ -55,6 +58,7 @@ def test_rescue_copy_names_raw_cd_sectors_bin(tmp_path, monkeypatch):
 
 def test_rescue_copy_names_data_cd_sectors_iso(tmp_path, monkeypatch):
     dev = FakeDevice(make(2048 * 100), sector_size=2048)
+    monkeypatch.setattr(rawdev, "device_path", lambda target, variant="primary": "unused")
     monkeypatch.setattr(rawdev, "open_device", lambda path, kind: dev)
     out = tmp_path / "out"
     out.mkdir()
@@ -69,3 +73,13 @@ def test_no_disc_check_trusts_lsblk_when_it_cant_ask(tmp_path, monkeypatch):
     plain = tmp_path / "plain file"
     plain.write_bytes(b"x")
     assert devices._no_disc(str(plain)) is False
+
+
+def test_a_target_cant_name_a_file_for_the_worker_to_read(monkeypatch):
+    # The worker runs with admin rights and takes its target from its command line. It
+    # used to read any file named in extra["path"], a shortcut left in for tests.
+    target = Target(kind="removable", id="disk9", name="Floppy disk", extra={"path": "/etc/hosts"})
+    assert rawdev.device_path(target) != "/etc/hosts"
+    monkeypatch.setattr(devices, "scan", lambda allow_virtual=False: devices.Scan())
+    with pytest.raises(UserError):
+        devices.revalidate(target)  # not a disk that's plugged in

@@ -231,9 +231,10 @@ def test_redumper_split_that_never_makes_an_image_is_failed(tmp_path, monkeypatc
 
 
 def run_rescue(tmp_path, monkeypatch, dev):
+    monkeypatch.setattr(methods.rawdev, "device_path", lambda target, variant="primary": "unused")
     monkeypatch.setattr(methods.rawdev, "open_device", lambda path, kind: dev)
     out = out_dir(tmp_path)
-    return RescueCopy().run(make_job(tmp_path, path="unused"), out), out
+    return RescueCopy().run(make_job(tmp_path), out), out
 
 
 def test_rescue_copy_with_bad_sectors_is_partial_with_a_map(tmp_path, monkeypatch):

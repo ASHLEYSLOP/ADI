@@ -12,8 +12,6 @@ def device_path(target, variant="primary"):
 
     "primary" is the best path; "alternate" is a second way in on Windows.
     """
-    if target.extra.get("path"):  # tests read a plain file
-        return target.extra["path"] if variant == "primary" else None
     if IS_MAC:
         return f"/dev/r{target.id}" if variant == "primary" else None
     if IS_LINUX:
