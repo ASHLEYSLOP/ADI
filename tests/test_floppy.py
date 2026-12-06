@@ -33,7 +33,14 @@ def test_it_finds_the_format_and_counts_what_decodes(tmp_path, fmt):
 
 def test_a_40_track_disk_read_as_one_is_a_360_kb_disk_not_a_720_kb_one(tmp_path):
     scp = make_test_disk(tmp_path / "Disk.scp", "ibm.360", [0, 20])
-    assert check(scp) == Decoded("ibm.360", 36, 720)
+    assert check(scp, forty_track=True) == Decoded("ibm.360", 36, 720)
+
+
+def test_a_720_kb_disk_whose_inner_half_doesnt_decode_isnt_called_360_kb(tmp_path):
+    # Or a 720 KB read stopped before cylinder 40: only a 40-track read is 360 KB.
+    inner = {(c, h) for c in (40, 60, 79) for h in (0, 1)}
+    scp = make_test_disk(tmp_path / "Disk.scp", "ibm.720", SAMPLE_CYLINDERS, unreadable=inner)
+    assert check(scp) == Decoded("ibm.720", 36, 1440)
 
 
 def test_a_1_44_mb_disk_isnt_taken_for_a_dmf_one(tmp_path):

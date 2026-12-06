@@ -121,6 +121,8 @@ cylinders 0-39 of a 40-track disk in an 80-track (1.2 MB) drive.
       images made for 300 rpm, so write down what it says.
 - [ ] Read a Commodore 64 or Apple II disk the same way. Decoded should say "None of
       the usual formats fit". Check the .scp opens in a tool that knows the format.
+- [ ] Read a 720 KB disk with the box unticked, best one with bad tracks near the
+      middle. Decoded should name a 720 KB disk, never a 360 KB one.
 - [ ] If you have an old 40-track drive, read a 360 KB disk in it with the box
       unticked, and write down what happens: ADI asks it for 82 cylinders, more than
       it has.

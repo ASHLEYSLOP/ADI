@@ -16,10 +16,12 @@ from typing import NamedTuple
 
 log = logging.getLogger(__name__)
 
-# The formats tried (Greaseweazle's names), and what the receipt calls them. A
-# 40-track disk is saved as cylinders 0-39 (see GreaseweazleRead.FORTY_TRACK), so
-# for those cylinders 40-79 are missing: that's what tells a 360 KB disk from a 720 KB
-# one, which is laid out the same way on each track.
+# The formats tried (Greaseweazle's names), and what the receipt calls them. A 360 KB
+# disk is laid out like a 720 KB one on each track, but has only 40 of them, so it's
+# tried only when the read was of a 40-track disk (the window's box), and only it is.
+# Missing tracks can't tell the two apart: a 720 KB disk whose inner half doesn't
+# decode, or a read stopped before cylinder 40, would look like a 360 KB disk.
+FORTY_TRACK_FORMATS = {"ibm.360"}
 FORMATS = {
     "ibm.360": "a 360 KB PC-style disk",
     "ibm.1440": "a 1.44 MB PC-style disk",
@@ -43,13 +45,14 @@ class Decoded(NamedTuple):
 NO_FORMAT = Decoded("", 0, 0)
 
 
-def check(scp_path, on_progress=None, cancelled=lambda: False):
+def check(scp_path, on_progress=None, cancelled=lambda: False, forty_track=False):
     """How much of the .scp at `scp_path` decodes: a Decoded, NO_FORMAT if none of
-    FORMATS fit, or None if it was stopped or the file couldn't be decoded at all."""
+    FORMATS fit, or None if it was stopped or the file couldn't be decoded at all.
+    `forty_track`: it's a read of a 40-track disk."""
     said = io.StringIO()
     try:
         with contextlib.redirect_stdout(said):  # gw prints a note for every odd sector
-            return decode(scp_path, on_progress, cancelled)
+            return decode(scp_path, on_progress, cancelled, forty_track)
     except Exception:  # only a hint: nothing in it may stop the image being kept
         log.exception("couldn't check how much of %s decodes", scp_path)
         return None
@@ -58,14 +61,15 @@ def check(scp_path, on_progress=None, cancelled=lambda: False):
             log.info("Greaseweazle said, while decoding:\n%s", said.getvalue()[-4000:])
 
 
-def decode(scp_path, on_progress=None, cancelled=lambda: False):
+def decode(scp_path, on_progress=None, cancelled=lambda: False, forty_track=False):
     """What check() does, but a file it can't decode raises the reason, and gw's notes go
     to stdout."""
     from greaseweazle.codec import codec
     from greaseweazle.image.scp import SCP
 
     image = SCP.from_file(scp_path, None, {})
-    formats = {name: codec.get_diskdef(name) for name in FORMATS}
+    tried = [name for name in FORMATS if (name in FORTY_TRACK_FORMATS) == forty_track]
+    formats = {name: codec.get_diskdef(name) for name in tried}
     samples = [(c, h) for c in SAMPLE_CYLINDERS for h in (0, 1)]
     steps = len(samples) * len(formats) + 160  # trying the formats, then up to 160 tracks
     step = 0

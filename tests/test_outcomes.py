@@ -741,6 +741,15 @@ def test_gw_checks_how_much_of_what_it_read_decodes(tmp_path, monkeypatch):
     assert said[-1] == "Checking what was read… 100%"
 
 
+@pytest.mark.parametrize("forty", [False, True])
+def test_gw_checks_a_40_track_read_as_a_40_track_disk(tmp_path, monkeypatch, forty):
+    made = make_test_disk(tmp_path / "made.scp", "ibm.360", [0, 20])
+    monkeypatch.setattr(methods, "run_tool", Tools(gw_step(0, made.read_bytes())))
+    job = make_job(tmp_path, kind="flux", forty_track=forty)
+    outcome = GreaseweazleRead("A").run(job, out_dir(tmp_path))
+    assert (outcome.decoded.format == "ibm.360") == forty
+
+
 def test_what_the_check_found_goes_in_the_receipt(worker_env, monkeypatch):
     work, _, _ = worker_env
     checked = Outcome("complete")

@@ -840,6 +840,7 @@ class GreaseweazleRead(Method):
             scp,
             lambda f: job.send_status(f"Checking what was read… {int(f * 100)}%", f),
             job.cancelled,  # Stop ends the check, and keeps what was read as it is
+            forty_track=self.forty,
         )
         return outcome
 
