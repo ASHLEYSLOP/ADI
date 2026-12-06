@@ -321,7 +321,7 @@ class App:
             root.createcommand("tk::mac::Quit", self.on_close)
             root.createcommand("tkAboutDialog", self.about)
 
-        self.q = queue.Queue()
+        self.q: queue.Queue[dict] = queue.Queue()
         self.channel = Channel(self.q)
         self.busy = False
         self.job_gen = None
@@ -490,7 +490,7 @@ class App:
             "--work-parent",
             tempfile.gettempdir(),
         ]
-        if hasattr(os, "getuid"):
+        if not IS_WIN:
             args += ["--uid", str(os.getuid()), "--gid", str(os.getgid())]
         if ALLOW_VIRTUAL:
             args.append("--allow-virtual")
@@ -561,7 +561,7 @@ class App:
             self.idle(TEXT["auth"])
         elif kind in ("eof", "exited"):
             # Anything still in flight arrives first; then, if there was no result, say so.
-            self.root.after(1500, lambda g=msg["gen"]: self._lost(g))
+            self.root.after(1500, self._lost, msg["gen"])
 
     def _lost(self, gen):
         if gen == self.job_gen and not self.job_done:
@@ -637,7 +637,7 @@ class App:
 def place(src, name):
     """Moves the finished folder into Downloads, or ~/Disk Images if that isn't allowed."""
     homes = [downloads_dir(), os.path.join(os.path.expanduser("~"), "Disk Images")]
-    last_error = None
+    last_error: PermissionError | None = None
     for i, parent in enumerate(homes):
         try:
             os.makedirs(parent, exist_ok=True)
@@ -650,6 +650,7 @@ def place(src, name):
             return dest, i > 0
         except PermissionError as e:
             last_error = e
+    assert last_error is not None  # both places refused
     raise last_error
 
 

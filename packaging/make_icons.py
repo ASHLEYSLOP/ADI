@@ -73,7 +73,7 @@ def draw():
     d.rounded_rectangle(box(482, 618, 788, 818), radius=12 * S, fill=(246, 243, 236, 255))  # label
     for y in (668, 712, 756):
         d.rounded_rectangle(box(512, y, 758, y + 10), radius=5 * S, fill=(66, 133, 244, 255))
-    return img.resize((1024, 1024), Image.LANCZOS)
+    return img.resize((1024, 1024), Image.Resampling.LANCZOS)
 
 
 def font(style, size):
@@ -92,7 +92,9 @@ def font(style, size):
 def social_preview(icon):
     w, h = 1280, 640
     img = gradient((w * S, h * S), (250, 251, 254), (226, 235, 250))
-    img.alpha_composite(icon.resize((440 * S, 440 * S), Image.LANCZOS), (60 * S, 100 * S))
+    img.alpha_composite(
+        icon.resize((440 * S, 440 * S), Image.Resampling.LANCZOS), (60 * S, 100 * S)
+    )
     d = ImageDraw.Draw(img)
 
     x, width = 530, 680
@@ -109,7 +111,7 @@ def social_preview(icon):
             d.text((x * S, y * S), line, font=f, fill=colour + (255,))
             y += step
         y += gap
-    return img.resize((w, h), Image.LANCZOS).convert("RGB")
+    return img.resize((w, h), Image.Resampling.LANCZOS).convert("RGB")
 
 
 def main():
@@ -117,7 +119,7 @@ def main():
     icon = draw()
     social_preview(icon).save(os.path.join(ASSETS, "social-preview.png"), optimize=True)
     icon.save(os.path.join(ASSETS, "icon.png"))
-    icon.resize((256, 256), Image.LANCZOS).save(os.path.join(ASSETS, "icon-256.png"))
+    icon.resize((256, 256), Image.Resampling.LANCZOS).save(os.path.join(ASSETS, "icon-256.png"))
     icon.save(
         os.path.join(ASSETS, "icon.ico"),
         sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
@@ -127,10 +129,10 @@ def main():
         iconset = os.path.join(tmp, "icon.iconset")
         os.makedirs(iconset)
         for size in (16, 32, 128, 256, 512):
-            icon.resize((size, size), Image.LANCZOS).save(
+            icon.resize((size, size), Image.Resampling.LANCZOS).save(
                 os.path.join(iconset, f"icon_{size}x{size}.png")
             )
-            icon.resize((size * 2, size * 2), Image.LANCZOS).save(
+            icon.resize((size * 2, size * 2), Image.Resampling.LANCZOS).save(
                 os.path.join(iconset, f"icon_{size}x{size}@2x.png")
             )
         subprocess.run(

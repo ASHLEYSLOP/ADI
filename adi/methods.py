@@ -5,6 +5,7 @@ Each method writes into its own folder and returns an Outcome: "complete",
 and stops at the first complete one.
 """
 
+import io
 import os
 import re
 import shutil
@@ -12,6 +13,7 @@ import stat
 import subprocess
 import threading
 import time
+from typing import cast
 
 from adi import rawdev
 from adi.common import (
@@ -53,7 +55,7 @@ def chain_for(target):
     """Every method that can read this disk, best first."""
     if target.kind == "flux":
         # The usual Greaseweazle cable setups: PC drive A or B, or Shugart unit 0 or 1.
-        methods = [GreaseweazleRead(d) for d in ("A", "B", "0", "1")]
+        methods: list[Method] = [GreaseweazleRead(d) for d in ("A", "B", "0", "1")]
     else:
         methods = []
         if target.kind == "optical":
@@ -132,8 +134,9 @@ def run_tool(job, cmd, log_path, parse=None, cwd=None, child_writes_log=False):
 
         def pump():
             pending = ""
+            stdout = cast(io.BufferedReader, proc.stdout)  # stdout=PIPE gives a buffered pipe
             while True:
-                chunk = proc.stdout.read1(65536)
+                chunk = stdout.read1(65536)
                 if not chunk:
                     break
                 logf.write(chunk)

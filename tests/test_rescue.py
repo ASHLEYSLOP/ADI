@@ -31,6 +31,9 @@ class FakeDevice:
                 raise OSError(errno.EIO, "Input/output error")
         return self.data[offset : offset + length]
 
+    def close(self):
+        pass
+
 
 def make(size=1474560, seed=1):
     return random.Random(seed).randbytes(size)

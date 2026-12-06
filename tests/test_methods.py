@@ -44,7 +44,6 @@ def rescue_job(tmp_path, kind):
 
 def test_rescue_copy_names_raw_cd_sectors_bin(tmp_path, monkeypatch):
     dev = FakeDevice(make(2352 * 100), sector_size=2352)
-    dev.close = lambda: None
     monkeypatch.setattr(rawdev, "open_device", lambda path, kind: dev)
     out = tmp_path / "out"
     out.mkdir()
@@ -56,7 +55,6 @@ def test_rescue_copy_names_raw_cd_sectors_bin(tmp_path, monkeypatch):
 
 def test_rescue_copy_names_data_cd_sectors_iso(tmp_path, monkeypatch):
     dev = FakeDevice(make(2048 * 100), sector_size=2048)
-    dev.close = lambda: None
     monkeypatch.setattr(rawdev, "open_device", lambda path, kind: dev)
     out = tmp_path / "out"
     out.mkdir()

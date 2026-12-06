@@ -231,7 +231,6 @@ def test_redumper_split_that_never_makes_an_image_is_failed(tmp_path, monkeypatc
 
 
 def run_rescue(tmp_path, monkeypatch, dev):
-    dev.close = lambda: None
     monkeypatch.setattr(methods.rawdev, "open_device", lambda path, kind: dev)
     out = out_dir(tmp_path)
     return RescueCopy().run(make_job(tmp_path, path="unused"), out), out

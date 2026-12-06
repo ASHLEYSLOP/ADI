@@ -7,7 +7,11 @@ ejecting a disc, finding the Downloads folder, and asking for admin rights (UAC)
 import ctypes
 import struct
 import subprocess
+import sys
 from ctypes import wintypes
+
+# Only ever imported on Windows; this also tells the type checker to skip it elsewhere.
+assert sys.platform == "win32"
 
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 shell32 = ctypes.WinDLL("shell32", use_last_error=True)

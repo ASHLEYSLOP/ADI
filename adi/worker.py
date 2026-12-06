@@ -22,6 +22,7 @@ from adi import devices
 from adi.common import (
     IS_LINUX,
     IS_MAC,
+    IS_WIN,
     Cancelled,
     DiskGone,
     Target,
@@ -202,7 +203,7 @@ def needed_space(target):
 
 def hand_over(path, uid, gid):
     """Gives the finished files to the signed-in person (the worker may be root)."""
-    if uid < 0 or not hasattr(os, "lchown") or os.geteuid() != 0:
+    if uid < 0 or IS_WIN or os.geteuid() != 0:
         return
     os.lchown(path, uid, gid)
     for dirpath, dirs, files in os.walk(path):

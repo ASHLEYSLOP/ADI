@@ -18,7 +18,7 @@ def next_message(q):
 def test_worker_for_the_current_job_gets_in_right_after_a_new_click():
     # The first click's worker never turned up (say the password box was cancelled).
     # A second click's worker connecting at once must still get in.
-    q = queue.Queue()
+    q: queue.Queue[dict] = queue.Queue()
     ch = Channel(q)
     try:
         ch.expect("first")
@@ -35,7 +35,7 @@ def test_worker_for_the_current_job_gets_in_right_after_a_new_click():
 
 
 def test_wrong_or_old_token_is_turned_away():
-    q = queue.Queue()
+    q: queue.Queue[dict] = queue.Queue()
     ch = Channel(q)
     try:
         ch.expect("first")

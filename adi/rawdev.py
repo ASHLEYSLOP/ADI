@@ -54,17 +54,19 @@ class PosixDevice:
         st = os.fstat(self.fd)
         if stat.S_ISREG(st.st_mode):
             return (2048 if kind == "optical" else 512), st.st_size
-        import fcntl
+        import fcntl  # Mac and Linux only: Windows drives are read by winapi.RawWinDevice
 
         if IS_MAC:
             DKIOCGETBLOCKSIZE, DKIOCGETBLOCKCOUNT = 0x40046418, 0x40086419
             bs = struct.unpack("I", fcntl.ioctl(self.fd, DKIOCGETBLOCKSIZE, b"\0" * 4))[0]
             count = struct.unpack("Q", fcntl.ioctl(self.fd, DKIOCGETBLOCKCOUNT, b"\0" * 8))[0]
             return bs, bs * count
-        BLKSSZGET, BLKGETSIZE64 = 0x1268, 0x80081272
-        ss = struct.unpack("i", fcntl.ioctl(self.fd, BLKSSZGET, b"\0" * 4))[0]
-        size = struct.unpack("Q", fcntl.ioctl(self.fd, BLKGETSIZE64, b"\0" * 8))[0]
-        return ss, size
+        if IS_LINUX:
+            BLKSSZGET, BLKGETSIZE64 = 0x1268, 0x80081272
+            ss = struct.unpack("i", fcntl.ioctl(self.fd, BLKSSZGET, b"\0" * 4))[0]
+            size = struct.unpack("Q", fcntl.ioctl(self.fd, BLKGETSIZE64, b"\0" * 8))[0]
+            return ss, size
+        raise OSError(f"can't measure {self.path} on this system")
 
     def read_at(self, offset, length):
         if hasattr(os, "pread"):
@@ -73,6 +75,6 @@ class PosixDevice:
         return os.read(self.fd, length)
 
     def close(self):
-        if self.fd is not None:
+        if self.fd >= 0:
             os.close(self.fd)
-            self.fd = None
+            self.fd = -1

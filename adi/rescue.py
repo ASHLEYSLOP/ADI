@@ -47,7 +47,7 @@ class RescueResult:
 
 def bad_ranges(bad):
     """[3, 4, 5, 9] -> [(3, 5), (9, 9)]"""
-    out = []
+    out: list[tuple[int, int]] = []
     for s in sorted(bad):
         if out and s == out[-1][1] + 1:
             out[-1] = (out[-1][0], s)

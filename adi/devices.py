@@ -142,6 +142,8 @@ def _prepare_mac(target):
 
 
 def _scan_windows(result):
+    if not IS_WIN:  # also tells the type checker this is Windows-only
+        return
     from adi import winapi
 
     for d in winapi.list_drives():
