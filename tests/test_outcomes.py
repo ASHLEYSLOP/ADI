@@ -96,6 +96,17 @@ def test_gw_command_line(tmp_path, monkeypatch):
     assert tools.calls[0][-len(tail) :] == tail
 
 
+def test_gw_reads_every_other_track_of_a_40_track_disk(tmp_path, monkeypatch):
+    tools = Tools(gw_step(0, b"SCP"))
+    monkeypatch.setattr(methods, "run_tool", tools)
+    job = make_job(tmp_path, kind="flux", forty_track=True)
+    outcome = GreaseweazleRead("A").run(job, out_dir(tmp_path))
+    assert tools.calls[0][-3:-1] == ["--tracks", "c=0-39:h=0-1:step=2"]
+    assert "cylinders 0-39 of a 40-track disk (every other track of an 80-track drive)" in (
+        outcome.description
+    )
+
+
 def test_gw_exit_0_with_a_file_is_complete(tmp_path, monkeypatch):
     outcome, _, _ = run_gw(tmp_path, monkeypatch, gw_step(0, b"SCP"))
     assert outcome.status == "complete"

@@ -748,17 +748,24 @@ class GreaseweazleRead(Method):
     # description and the progress bar follow from it.
     cylinders = 82  # 80 tracks, and 2 more that some disks use
     heads = 2
+    # A 40-track 5¼-inch disk (PC 360 KB, Apple II, C64…) read in an 80-track drive,
+    # when the window's "40-track" box is ticked: its tracks are twice as far apart,
+    # so gw reads every other one ("step=2"), saving them as cylinders 0-39.
+    FORTY_TRACK = 40
 
     def __init__(self, drive):
         self.drive = drive
         self.id = f"greaseweazle-{drive}"
         self.title = f"Greaseweazle, drive {drive}"
         self.reached = None  # (cylinder, head) of the last track gw said it read
+        self.forty = False  # reading a 40-track disk
 
     def available(self, target):
         return target.kind == "flux"
 
     def run(self, job, out):
+        self.forty = bool(job.target.extra.get("forty_track"))
+        cylinders = self.FORTY_TRACK if self.forty else self.cylinders
         scp = os.path.join(out, job.base + ".scp")
         log = os.path.join(out, job.base + " greaseweazle log.txt")
         cmd = self_command(
@@ -772,10 +779,10 @@ class GreaseweazleRead(Method):
             "--revs",
             "3",
             "--tracks",
-            f"c=0-{self.cylinders - 1}:h=0-{self.heads - 1}",
+            f"c=0-{cylinders - 1}:h=0-{self.heads - 1}" + (":step=2" if self.forty else ""),
             scp,
         )
-        tracks = self.cylinders * self.heads
+        tracks = cylinders * self.heads
 
         def parse(line):  # gw prints "T<cylinder>.<head>: ..." as it reads each track
             m = re.match(r"T(\d+)\.(\d+)", line)
@@ -820,9 +827,16 @@ class GreaseweazleRead(Method):
 
     def _description(self, log):
         sides = "both sides" if self.heads == 2 else "one side"
+        if self.forty:
+            where = (
+                f"cylinders 0-{self.FORTY_TRACK - 1} of a 40-track disk "
+                "(every other track of an 80-track drive)"
+            )
+        else:
+            where = f"cylinders 0-{self.cylinders - 1}"
         desc = (
             "raw flux, SuperCard Pro (.scp) format, 3 revolutions per track, "
-            f"cylinders 0-{self.cylinders - 1}, {sides}, Greaseweazle drive {self.drive}"
+            f"{where}, {sides}, Greaseweazle drive {self.drive}"
         )
         versions = gw_versions(log)
         return f"{desc} ({versions})" if versions else desc

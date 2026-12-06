@@ -12,7 +12,8 @@ from typing import cast
 
 import pytest
 
-from adi import gui
+from adi import devices, gui
+from adi.common import Target
 
 
 @pytest.fixture
@@ -32,6 +33,18 @@ def result_folder(parent, name="GAME 2026-12-03 14-22", work="ADI-abc123"):
     return str(folder)
 
 
+class Ticked:
+    """A checkbox's value, without Tk."""
+
+    ticked = False
+
+    def get(self):
+        return self.ticked
+
+    def set(self, value):
+        self.ticked = value
+
+
 class Window(gui.App):
     """The window's logic without a window: it records what it would say and show."""
 
@@ -44,6 +57,7 @@ class Window(gui.App):
         self.job_gen, self.job_done = 1, False
         self.placing = self.closing = self.quit = False
         self.stopping = self.stop_shown = False
+        self.forty, self.forty_shown = cast(tk.BooleanVar, Ticked()), False
         self.heard = time.monotonic()
         self.channel = cast(gui.Channel, SimpleNamespace(send=self.sent.append))
         self.launch = None
@@ -65,6 +79,9 @@ class Window(gui.App):
 
     def hide_link(self):
         pass
+
+    def show_forty(self, shown):
+        self.forty_shown = shown
 
     def show_stop(self):
         self.stop_shown = True
@@ -395,3 +412,39 @@ def test_closing_after_stop_doesnt_ask_again(monkeypatch):
     assert window.said[-1] == "Stopping… I'll close once what I've read is saved."
     window.handle({"type": "cancelled", "gen": 1})
     assert window.quit
+
+
+GW = Target(kind="flux", id="/dev/ttyACM0", name="Floppy (Greaseweazle)", model="Greaseweazle")
+ZIP = Target(kind="removable", id="disk9", name="Zip disk", label="GAME", size=100_000)
+
+
+def test_the_40_track_box_shows_only_while_a_greaseweazle_is_plugged_in(monkeypatch):
+    window = Window()
+    window.handle({"type": "greaseweazles", "found": True})  # looked at launch
+    assert window.forty_shown
+    started: list[Target] = []
+    monkeypatch.setattr(window, "start", started.append)
+    window.on_scan(devices.Scan(targets=[ZIP]))  # Make Image, with it unplugged
+    assert not window.forty_shown and started == [ZIP]
+    window.on_scan(devices.Scan(targets=[GW]))
+    assert window.forty_shown
+
+
+@pytest.mark.parametrize(
+    ("ticked", "target", "forty"), [(True, GW, True), (False, GW, False), (True, ZIP, False)]
+)
+def test_the_40_track_box_goes_to_the_worker_for_a_greaseweazle(monkeypatch, ticked, target, forty):
+    window = Window()
+    window.forty.set(ticked)
+    window.channel = cast(gui.Channel, SimpleNamespace(expect=lambda token: 1, port=1234))
+    launched = []
+
+    def launch(args, need_admin):
+        launched.append(args)
+        return SimpleNamespace(wait=lambda: 0, stderr="", auth_cancelled=lambda code: False)
+
+    monkeypatch.setattr(gui.elevate, "will_ask", lambda need_admin: False)
+    monkeypatch.setattr(gui.elevate, "launch_worker", launch)
+    window.start(target)
+    sent = Target.decode(launched[0][launched[0].index("--target") + 1])
+    assert sent.extra.get("forty_track", False) is forty

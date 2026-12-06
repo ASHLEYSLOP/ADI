@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import tkinter as tk
+from dataclasses import replace
 from tkinter import font as tkfont
 from tkinter import messagebox, ttk
 
@@ -72,6 +73,7 @@ TEXT = {
     "no_method": "I don't have a way to read this kind of disk on this computer.",
     "stopped": "Stopped. Click Make Image to start again.",
     "stopping": "Stopping… I'll save what I've read so far.",
+    "forty": "40-track 5¼-inch disk",
     "tip": "Tip: write-protect floppies first. On a 3½-inch disk, slide the little tab "
     "so you can see through the hole.",
 }
@@ -306,6 +308,21 @@ class App:
         frame.pack(fill="both", expand=True)
         self.button = BigButton(frame, "Make Image", self.on_click, c, big, scale)
         self.button.pack()
+        # For a Greaseweazle only, so shown only when one is plugged in (show_forty).
+        # Off to start with; it stays as set until ADI closes.
+        self.forty = tk.BooleanVar(value=False)
+        self.forty_box = tk.Checkbutton(
+            frame,
+            text=TEXT["forty"],
+            variable=self.forty,
+            bg=c["bg"],
+            fg=c["text"],
+            activebackground=c["bg"],
+            activeforeground=c["text"],
+            selectcolor=c["bg"],
+            highlightthickness=0,
+            font=self.f_text,
+        )
         self.message = tk.Label(
             frame,
             text=TEXT["ready"],
@@ -374,6 +391,7 @@ class App:
         self.closing = False  # close once the job and that are done
         self.heard = time.monotonic()  # when the worker last said anything
         root.after(100, self.poll)
+        threading.Thread(target=self.look_for_greaseweazles, daemon=True).start()
         if os.environ.get("ADI_DEV_AUTOCLICK") == "1":  # testing: press the button once
             root.after(1500, lambda: self.button.event_generate("<ButtonRelease-1>", x=20, y=20))
         root.update_idletasks()
@@ -398,6 +416,7 @@ class App:
     def set_busy(self, busy, text=None):
         self.busy = busy
         self.button.set("Working…" if busy else "Make Image", enabled=not busy)
+        self.forty_box.configure(state="disabled" if busy else "normal")
         if text:
             self.say(text)
         if not busy:
@@ -434,6 +453,13 @@ class App:
     def hide_link(self):
         self.result_path = None
         self.link.pack_forget()
+
+    def show_forty(self, shown):
+        """The 40-track box: shown while a Greaseweazle is plugged in."""
+        if shown:
+            self.forty_box.pack(after=self.button, pady=(8, 0))
+        else:
+            self.forty_box.pack_forget()
 
     def show_stop(self):
         self.stop.pack(pady=(6, 0))
@@ -514,7 +540,17 @@ class App:
 
         threading.Thread(target=look, daemon=True).start()
 
+    def look_for_greaseweazles(self):
+        """At launch: is a Greaseweazle plugged in? (Make Image looks again.)"""
+        try:
+            found = bool(devices.find_greaseweazles())
+        except Exception:
+            log.exception("looking for a Greaseweazle failed")
+            found = False
+        self.q.put({"type": "greaseweazles", "found": found})
+
     def on_scan(self, found):
+        self.show_forty(any(t.kind == "flux" for t in found.targets))
         if not found.targets:
             if devices.EMPTY_CD in found.empty_drives:
                 self.idle(TEXT["empty_cd"])
@@ -530,9 +566,11 @@ class App:
 
     def start(self, target):
         self.stopping = False
+        if target.kind == "flux" and self.forty.get():
+            target = replace(target, extra={**target.extra, "forty_track": True})
         self.set_busy(True, "Getting ready…")
         self.progress(None)
-        log.info("imaging %s: %s %s", target.describe(), target.kind, target.id)
+        log.info("imaging %s: %s %s %s", target.describe(), target.kind, target.id, target.extra)
         token = secrets.token_hex(16)
         gen = self.channel.expect(token)
         args = [
@@ -598,6 +636,9 @@ class App:
             return
         if kind == "placed":
             self.placed(msg)
+            return
+        if kind == "greaseweazles":
+            self.show_forty(msg["found"])
             return
         if msg.get("gen") != self.job_gen or self.job_done:
             return
