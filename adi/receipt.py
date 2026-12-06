@@ -70,8 +70,19 @@ def write_receipt(folder, info, on_progress=None):
     if not info.get("problem"):
         lines.append(f"Made with:     {info['method']}")
         lines.append(f"Image type:    {info['description']}")
-        if info["status"] == "complete":
+        if info["status"] == "complete" and t.kind == "flux":
+            # A flux image is the raw magnetic signal. Nothing has turned it into sectors
+            # yet, so nothing says the data on it can be read.
+            lines.append("Result:        COMPLETE. Flux was captured on every track. It hasn't")
+            lines.append(
+                "               been decoded, so whether its data is readable isn't known."
+            )
+        elif info["status"] == "complete":
             lines.append("Result:        COMPLETE. Every part of the disk was read.")
+        elif t.kind == "flux":  # nothing is filled with zeros, and how much is missing isn't known
+            lines.append(
+                "Result:        INCOMPLETE. The flux read stopped early, so tracks are missing."
+            )
         else:
             lines.append(
                 f"Result:        INCOMPLETE. About {human_size(info['bad_bytes']) or 'some'}"

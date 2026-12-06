@@ -35,6 +35,11 @@ from adi.rescue import rescue_copy, write_bad_sector_map
 log = logging.getLogger(__name__)
 
 
+# bad_bytes for a partial copy when how much is missing isn't known. Only flux reads
+# use it, and they're only ever ranked against each other.
+UNKNOWN_AMOUNT = 1 << 30
+
+
 class Outcome:
     def __init__(self, status, note="", bad_bytes=0, description=""):
         self.status = status  # "complete", "partial" or "failed"
@@ -630,6 +635,10 @@ class GreaseweazleRead(Method):
     # gw prints a line per track, about one a second. Much longer than this and the
     # Greaseweazle has stopped answering: gw waits on its serial port with no timeout.
     quiet_limit = 2 * 60
+    # Which tracks to read: gw's own default for a PC drive, said out loud so the
+    # description and the progress bar follow from it.
+    cylinders = 82  # 80 tracks, and 2 more that some disks use
+    heads = 2
 
     def __init__(self, drive):
         self.drive = drive
@@ -652,22 +661,27 @@ class GreaseweazleRead(Method):
             self.drive,
             "--revs",
             "3",
+            "--tracks",
+            f"c=0-{self.cylinders - 1}:h=0-{self.heads - 1}",
             scp,
         )
+        tracks = self.cylinders * self.heads
 
-        def parse(line):
+        def parse(line):  # gw prints "T<cylinder>.<head>: ..." as it reads each track
             m = re.match(r"T(\d+)\.(\d+)", line)
             if m:
-                job.progress(min((int(m.group(1)) * 2 + int(m.group(2)) + 1) / 164, 1.0))
+                done = int(m.group(1)) * self.heads + int(m.group(2)) + 1
+                job.progress(min(done / tracks, 1.0))
 
         rc = run_tool(job, cmd, log, parse, child_writes_log=True, quiet_limit=self.quiet_limit)
         note = last_lines(log, 2, r"error|fatal|fail")
+        sides = "both sides" if self.heads == 2 else "one side"
         desc = (
             "raw flux, SuperCard Pro (.scp) format, 3 revolutions per track, "
-            f"cylinders 0-81, both sides, Greaseweazle drive {self.drive}"
+            f"cylinders 0-{self.cylinders - 1}, {sides}, Greaseweazle drive {self.drive}"
         )
         if rc == 0 and os.path.exists(scp) and os.path.getsize(scp) > 0:
             return Outcome("complete", description=desc)
         if os.path.exists(scp) and os.path.getsize(scp) > 0:
-            return Outcome("partial", bad_bytes=1 << 30, description=desc, note=note)
+            return Outcome("partial", bad_bytes=UNKNOWN_AMOUNT, description=desc, note=note)
         return Outcome("failed", note=note or f"gw exited with code {rc}")

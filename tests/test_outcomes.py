@@ -86,7 +86,8 @@ def test_gw_command_line(tmp_path, monkeypatch):
     _, tools, out = run_gw(tmp_path, monkeypatch, gw_step(0, b"SCP"))
     log = os.path.join(out, "GAME greaseweazle log.txt")
     scp = os.path.join(out, "GAME.scp")
-    tail = ["--gw", log, "read", "--device", "disk9", "--drive", "A", "--revs", "3", scp]
+    tail = ["--gw", log, "read", "--device", "disk9", "--drive", "A", "--revs", "3"]
+    tail += ["--tracks", "c=0-81:h=0-1", scp]
     assert tools.calls[0][-len(tail) :] == tail
 
 
@@ -123,7 +124,7 @@ def test_gw_command_failed_with_exit_0_and_no_file_is_failed(tmp_path, monkeypat
 def test_gw_error_exit_with_a_file_is_partial_with_an_unknown_amount(tmp_path, monkeypatch):
     log = "T40.1: Raw Flux\nFATAL ERROR: USB disconnected\n"
     outcome, _, _ = run_gw(tmp_path, monkeypatch, gw_step(1, b"SCP", log))
-    assert outcome.status == "partial" and outcome.bad_bytes == 1 << 30
+    assert outcome.status == "partial" and outcome.bad_bytes == methods.UNKNOWN_AMOUNT
     assert outcome.note == "FATAL ERROR: USB disconnected"
 
 
@@ -518,6 +519,36 @@ def test_not_enough_space_stops_before_reading(worker_env, monkeypatch):
 
 
 # ---------------------------------------------------------------- the receipt
+
+
+def flux_receipt(tmp_path, status):
+    write(tmp_path / "GAME.scp", b"SCP")
+    info = {
+        "target": FLOPPY,
+        "status": status,
+        "method": "Greaseweazle, drive A",
+        "description": "raw flux",
+        "bad_bytes": methods.UNKNOWN_AMOUNT if status == "partial" else 0,
+        "started": datetime.datetime(2026, 12, 3, 14, 22, 5),
+        "finished": datetime.datetime(2026, 12, 3, 14, 25, 41),
+        "os": "macOS 27.0 (arm64)",
+        "attempts": [("Greaseweazle, drive A", status, "")],
+    }
+    with open(write_receipt(str(tmp_path), info), encoding="utf-8") as f:
+        return f.read()
+
+
+def test_a_flux_receipt_doesnt_claim_the_data_was_read(tmp_path):
+    text = flux_receipt(tmp_path, "complete")
+    assert "Every part of the disk was read" not in text
+    assert "COMPLETE. Flux was captured on every track. It hasn't\n" in text
+    assert "been decoded, so whether its data is readable isn't known." in text
+
+
+def test_a_partial_flux_receipt_says_the_read_stopped_early(tmp_path):
+    text = flux_receipt(tmp_path, "partial")
+    assert "INCOMPLETE. The flux read stopped early, so tracks are missing." in text
+    assert "filled with zeros" not in text and "GB" not in text
 
 
 def test_receipt_text(tmp_path):
