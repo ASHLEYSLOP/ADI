@@ -26,8 +26,10 @@ def gradient(size, top, bottom):
     d = ImageDraw.Draw(img)
     for y in range(size[1]):
         t = y / max(size[1] - 1, 1)
-        d.line([(0, y), (size[0], y)],
-               fill=tuple(int(a + (b - a) * t) for a, b in zip(top, bottom)) + (255,))
+        d.line(
+            [(0, y), (size[0], y)],
+            fill=tuple(int(a + (b - a) * t) for a, b in zip(top, bottom, strict=True)) + (255,),
+        )
     return img
 
 
@@ -48,27 +50,30 @@ def draw():
     cx, cy, r = 400, 405, 245
     d.ellipse(box(cx - r, cy - r, cx + r, cy + r), fill=(214, 221, 231, 255))
     d.ellipse(box(cx - r + 18, cy - r + 18, cx + r - 18, cy + r - 18), fill=(232, 237, 244, 255))
-    d.pieslice(box(cx - r + 18, cy - r + 18, cx + r - 18, cy + r - 18), 200, 250,
-               fill=(196, 226, 247, 255))
-    d.pieslice(box(cx - r + 18, cy - r + 18, cx + r - 18, cy + r - 18), 20, 60,
-               fill=(247, 222, 236, 255))
+    d.pieslice(
+        box(cx - r + 18, cy - r + 18, cx + r - 18, cy + r - 18), 200, 250, fill=(196, 226, 247, 255)
+    )
+    d.pieslice(
+        box(cx - r + 18, cy - r + 18, cx + r - 18, cy + r - 18), 20, 60, fill=(247, 222, 236, 255)
+    )
     d.ellipse(box(cx - 85, cy - 85, cx + 85, cy + 85), fill=(200, 208, 219, 255))
     d.ellipse(box(cx - 42, cy - 42, cx + 42, cy + 42), fill=(46, 101, 205, 255))
 
     # The floppy, in front.
     x1, y1, x2, y2 = 440, 430, 830, 840
     shadow = Image.new("L", (n, n), 0)
-    ImageDraw.Draw(shadow).rounded_rectangle(box(x1 + 10, y1 + 16, x2 + 10, y2 + 16),
-                                             radius=26 * S, fill=90)
+    ImageDraw.Draw(shadow).rounded_rectangle(
+        box(x1 + 10, y1 + 16, x2 + 10, y2 + 16), radius=26 * S, fill=90
+    )
     img.paste((10, 25, 60, 255), (0, 0), shadow)
     d = ImageDraw.Draw(img)
     d.rounded_rectangle(box(x1, y1, x2, y2), radius=24 * S, fill=(38, 40, 46, 255))
-    d.rectangle(box(535, y1, 770, 575), fill=(201, 206, 214, 255))          # shutter
-    d.rectangle(box(690, y1 + 26, 738, 550), fill=(38, 40, 46, 255))        # shutter window
+    d.rectangle(box(535, y1, 770, 575), fill=(201, 206, 214, 255))  # shutter
+    d.rectangle(box(690, y1 + 26, 738, 550), fill=(38, 40, 46, 255))  # shutter window
     d.rounded_rectangle(box(482, 618, 788, 818), radius=12 * S, fill=(246, 243, 236, 255))  # label
     for y in (668, 712, 756):
         d.rounded_rectangle(box(512, y, 758, y + 10), radius=5 * S, fill=(66, 133, 244, 255))
-    return img.resize((1024, 1024), Image.LANCZOS)
+    return img.resize((1024, 1024), Image.Resampling.LANCZOS)
 
 
 def font(style, size):
@@ -87,7 +92,9 @@ def font(style, size):
 def social_preview(icon):
     w, h = 1280, 640
     img = gradient((w * S, h * S), (250, 251, 254), (226, 235, 250))
-    img.alpha_composite(icon.resize((440 * S, 440 * S), Image.LANCZOS), (60 * S, 100 * S))
+    img.alpha_composite(
+        icon.resize((440 * S, 440 * S), Image.Resampling.LANCZOS), (60 * S, 100 * S)
+    )
     d = ImageDraw.Draw(img)
 
     x, width = 530, 680
@@ -104,7 +111,7 @@ def social_preview(icon):
             d.text((x * S, y * S), line, font=f, fill=colour + (255,))
             y += step
         y += gap
-    return img.resize((w, h), Image.LANCZOS).convert("RGB")
+    return img.resize((w, h), Image.Resampling.LANCZOS).convert("RGB")
 
 
 def main():
@@ -112,19 +119,26 @@ def main():
     icon = draw()
     social_preview(icon).save(os.path.join(ASSETS, "social-preview.png"), optimize=True)
     icon.save(os.path.join(ASSETS, "icon.png"))
-    icon.resize((256, 256), Image.LANCZOS).save(os.path.join(ASSETS, "icon-256.png"))
-    icon.save(os.path.join(ASSETS, "icon.ico"),
-              sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    icon.resize((256, 256), Image.Resampling.LANCZOS).save(os.path.join(ASSETS, "icon-256.png"))
+    icon.save(
+        os.path.join(ASSETS, "icon.ico"),
+        sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
+    )
     if sys.platform == "darwin" and shutil.which("iconutil"):
         tmp = tempfile.mkdtemp()
         iconset = os.path.join(tmp, "icon.iconset")
         os.makedirs(iconset)
         for size in (16, 32, 128, 256, 512):
-            icon.resize((size, size), Image.LANCZOS).save(os.path.join(iconset, f"icon_{size}x{size}.png"))
-            icon.resize((size * 2, size * 2), Image.LANCZOS).save(
-                os.path.join(iconset, f"icon_{size}x{size}@2x.png"))
-        subprocess.run(["iconutil", "-c", "icns", iconset, "-o", os.path.join(ASSETS, "icon.icns")],
-                       check=True)
+            icon.resize((size, size), Image.Resampling.LANCZOS).save(
+                os.path.join(iconset, f"icon_{size}x{size}.png")
+            )
+            icon.resize((size * 2, size * 2), Image.Resampling.LANCZOS).save(
+                os.path.join(iconset, f"icon_{size}x{size}@2x.png")
+            )
+        subprocess.run(
+            ["iconutil", "-c", "icns", iconset, "-o", os.path.join(ASSETS, "icon.icns")],  # ruff: ignore[S607] baseline: review in the cleanup
+            check=True,
+        )
         shutil.rmtree(tmp)
     print("icons written to", os.path.normpath(ASSETS))
 

@@ -4,7 +4,7 @@ import os
 import stat
 import struct
 
-from adi.common import IS_LINUX, IS_MAC, IS_WIN
+from adi.common import IS_LINUX, IS_MAC, IS_WIN, data_sector
 
 
 def device_path(target, variant="primary"):
@@ -12,8 +12,6 @@ def device_path(target, variant="primary"):
 
     "primary" is the best path; "alternate" is a second way in on Windows.
     """
-    if target.extra.get("path"):  # tests read a plain file
-        return target.extra["path"] if variant == "primary" else None
     if IS_MAC:
         return f"/dev/r{target.id}" if variant == "primary" else None
     if IS_LINUX:
@@ -35,8 +33,29 @@ def device_path(target, variant="primary"):
 def open_device(path, kind):
     if IS_WIN and path.startswith("\\\\.\\"):
         from adi.winapi import RawWinDevice
+
         return RawWinDevice(path, kind)
     return PosixDevice(path, kind)
+
+
+# Windows' MEDIA_TYPE values for media whose cylinders, heads and sectors are made up.
+UNKNOWN_MEDIA, REMOVABLE_MEDIA, FIXED_MEDIA = 0, 11, 12
+
+
+def size_from_geometry(geometry):
+    """A Windows drive's size from its DISK_GEOMETRY, or 0 if that wouldn't be exact.
+
+    A floppy's (and a SuperDisk's) cylinders, heads and sectors are its real layout,
+    so their product is its size. Anything else reports a layout made up to fit, with
+    the cylinders rounded down, so the product can be smaller than the disk and the
+    image would be cut short without anyone knowing. Failing is better than that.
+    """
+    if not geometry or len(geometry) < 24:
+        return 0
+    cylinders, media_type, heads, sectors, sector_size = struct.unpack_from("<qIIII", geometry)
+    if media_type in (UNKNOWN_MEDIA, REMOVABLE_MEDIA, FIXED_MEDIA):
+        return 0
+    return cylinders * heads * sectors * sector_size
 
 
 class PosixDevice:
@@ -52,17 +71,20 @@ class PosixDevice:
     def _geometry(self, kind):
         st = os.fstat(self.fd)
         if stat.S_ISREG(st.st_mode):
-            return (2048 if kind == "optical" else 512), st.st_size
-        import fcntl
+            return data_sector(kind), st.st_size
+        import fcntl  # Mac and Linux only: Windows drives are read by winapi.RawWinDevice
+
         if IS_MAC:
             DKIOCGETBLOCKSIZE, DKIOCGETBLOCKCOUNT = 0x40046418, 0x40086419
             bs = struct.unpack("I", fcntl.ioctl(self.fd, DKIOCGETBLOCKSIZE, b"\0" * 4))[0]
             count = struct.unpack("Q", fcntl.ioctl(self.fd, DKIOCGETBLOCKCOUNT, b"\0" * 8))[0]
             return bs, bs * count
-        BLKSSZGET, BLKGETSIZE64 = 0x1268, 0x80081272
-        ss = struct.unpack("i", fcntl.ioctl(self.fd, BLKSSZGET, b"\0" * 4))[0]
-        size = struct.unpack("Q", fcntl.ioctl(self.fd, BLKGETSIZE64, b"\0" * 8))[0]
-        return ss, size
+        if IS_LINUX:
+            BLKSSZGET, BLKGETSIZE64 = 0x1268, 0x80081272
+            ss = struct.unpack("i", fcntl.ioctl(self.fd, BLKSSZGET, b"\0" * 4))[0]
+            size = struct.unpack("Q", fcntl.ioctl(self.fd, BLKGETSIZE64, b"\0" * 8))[0]
+            return ss, size
+        raise OSError(f"can't measure {self.path} on this system")
 
     def read_at(self, offset, length):
         if hasattr(os, "pread"):
@@ -71,6 +93,6 @@ class PosixDevice:
         return os.read(self.fd, length)
 
     def close(self):
-        if self.fd is not None:
+        if self.fd >= 0:
             os.close(self.fd)
-            self.fd = None
+            self.fd = -1

@@ -8,6 +8,7 @@ Sectors that never read are left as zeros and listed in the result.
 """
 
 import errno
+import os
 import time
 from dataclasses import dataclass, field
 
@@ -32,22 +33,25 @@ RETRY_PAUSE_SECONDS = 2
 
 @dataclass
 class RescueResult:
-    sector_size: int
-    sectors: int
-    bad: list = field(default_factory=list)
+    """What a copy read, kept up to date as it goes, so a stopped copy can say too."""
+
+    sector_size: int = 0
+    sectors: int = 0
+    bad: list = field(default_factory=list)  # sectors tried that couldn't be read
+    untried: int = 0  # sectors at the end never tried, because the copy was stopped
 
     @property
     def bad_bytes(self):
-        return len(self.bad) * self.sector_size
+        return (len(self.bad) + self.untried) * self.sector_size
 
     @property
     def nothing_read(self):
-        return self.sectors > 0 and len(self.bad) == self.sectors
+        return self.sectors > 0 and len(self.bad) + self.untried == self.sectors
 
 
 def bad_ranges(bad):
     """[3, 4, 5, 9] -> [(3, 5), (9, 9)]"""
-    out = []
+    out: list[tuple[int, int]] = []
     for s in sorted(bad):
         if out and s == out[-1][1] + 1:
             out[-1] = (out[-1][0], s)
@@ -60,11 +64,15 @@ def write_bad_sector_map(path, result, device_path):
     with open(path, "w", encoding="utf-8") as f:
         f.write(f"Unreadable sectors on {device_path}\n")
         f.write(f"Sector size: {result.sector_size} bytes; {result.sectors:,} sectors in all.\n")
-        f.write(f"{len(result.bad):,} sectors could not be read and are filled with zeros "
-                f"in the image.\n\nFirst-last sector (counting from 0), byte offset:\n")
+        f.write(
+            f"{len(result.bad):,} sectors could not be read and are filled with zeros "
+            f"in the image.\n\nFirst-last sector (counting from 0), byte offset:\n"
+        )
         for a, b in bad_ranges(result.bad):
-            f.write(f"  {a}-{b}  (offset {a * result.sector_size:#x}, "
-                    f"{(b - a + 1) * result.sector_size} bytes)\n")
+            f.write(
+                f"  {a}-{b}  (offset {a * result.sector_size:#x}, "
+                f"{(b - a + 1) * result.sector_size} bytes)\n"
+            )
 
 
 def _read(dev, offset, length):
@@ -81,74 +89,81 @@ def _read(dev, offset, length):
             if give_up is None:
                 give_up = now + GONE_AFTER_SECONDS
             if now >= give_up:
-                raise DiskGone()
+                raise DiskGone()  # ruff: ignore[B904] baseline: review in the cleanup
             time.sleep(RETRY_PAUSE_SECONDS)
 
 
-def rescue_copy(dev, out_path, on_progress=None, check_cancel=None,
-                chunk_bytes=64 * 1024, retries=3):
-    """Copies `dev` (with .size, .sector_size and .read_at) into the file `out_path`."""
-    ss = dev.sector_size
-    total = dev.size // ss
+def rescue_copy(
+    dev,
+    out_path,
+    on_progress=None,
+    check_cancel=None,
+    chunk_bytes=64 * 1024,
+    retries=3,
+    result=None,
+):
+    """Copies `dev` (with .size, .sector_size and .read_at) into the file `out_path`.
+
+    Returns a RescueResult. Pass one in as `result` to see what was read even if the
+    copy is stopped partway (Cancelled, DiskGone): it's kept up to date as it goes.
+    """
+    result = RescueResult() if result is None else result
+    result.sector_size = ss = dev.sector_size
+    result.sectors = total = dev.size // ss
     if total <= 0:
         raise OSError("the device reported a size of zero")
     chunk = max(1, chunk_bytes // ss)
     progress = on_progress or (lambda fraction, stubborn: None)
     cancel = check_cancel or (lambda: None)
 
-    bad_chunks = []
-    last = 0.0
     with open(out_path, "wb") as f:
         f.truncate(total * ss)  # unread areas stay zero
 
+        def read_into(lba, n):
+            data = _read(dev, lba * ss, n * ss)
+            if data is None:
+                return False
+            f.seek(lba * ss)
+            f.write(data)
+            return True
+
         # Pass 1: big chunks.
+        last = 0.0
         lba = 0
+        result.untried = total
         while lba < total:
             cancel()
             n = min(chunk, total - lba)
-            data = _read(dev, lba * ss, n * ss)
-            if data is None:
-                bad_chunks.append((lba, n))
-            else:
-                f.seek(lba * ss)
-                f.write(data)
+            if not read_into(lba, n):
+                result.bad.extend(range(lba, lba + n))
             lba += n
+            result.untried = total - lba
             now = time.monotonic()
             if now - last > 0.25 or lba >= total:
-                progress(0.9 * lba / total, bool(bad_chunks))
+                progress(0.9 * lba / total, bool(result.bad))
                 last = now
 
-        # Pass 2: one sector at a time inside the chunks that failed.
-        bad = []
-        todo = sum(n for _, n in bad_chunks)
-        done = 0
-        for start, n in bad_chunks:
-            for s in range(start, start + n):
-                cancel()
-                data = _read(dev, s * ss, ss)
-                if data is None:
-                    bad.append(s)
-                else:
-                    f.seek(s * ss)
-                    f.write(data)
-                done += 1
-                progress(0.9 + 0.05 * done / max(todo, 1), True)
-
-        # Pass 3: retry what is still bad.
-        for r in range(retries):
-            if not bad:
+        # Pass 2, then `retries` more: each sector still unread, one at a time.
+        for round_ in range(1 + retries):
+            if not result.bad:
                 break
-            still = []
-            for i, s in enumerate(bad):
-                cancel()
-                data = _read(dev, s * ss, ss)
-                if data is None:
-                    still.append(s)
+            todo, result.bad = result.bad, []
+            for i, s in enumerate(todo):
+                try:
+                    cancel()
+                    ok = read_into(s, 1)
+                except BaseException:
+                    result.bad += todo[i:]  # not tried again yet, so still unread
+                    raise
+                if not ok:
+                    result.bad.append(s)
+                if round_ == 0:
+                    progress(0.9 + 0.05 * (i + 1) / len(todo), True)
                 else:
-                    f.seek(s * ss)
-                    f.write(data)
-                progress(0.95 + 0.05 * (r + i / len(bad)) / retries, True)
-            bad = still
+                    progress(0.95 + 0.05 * (round_ - 1 + i / len(todo)) / retries, True)
 
-    progress(1.0, bool(bad))
-    return RescueResult(sector_size=ss, sectors=total, bad=bad)
+        f.flush()
+        os.fsync(f.fileno())  # on the drive before anything hashes it
+
+    progress(1.0, bool(result.bad))
+    return result
