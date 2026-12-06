@@ -9,6 +9,8 @@ says "today" pins behavior that may be wrong; change it only together with the f
 import argparse
 import datetime
 import os
+import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -26,7 +28,7 @@ from adi.methods import (
     Redumper,
     RescueCopy,
 )
-from adi.receipt import write_receipt
+from adi.receipt import RECEIPT_NAME, write_receipt
 from adi.worker import Job, finalize, needed_space, orchestrate, run_job
 from tests.test_rescue import FakeDevice, make
 from tests.test_worker import FakeLink
@@ -504,13 +506,91 @@ def test_a_finished_job_leaves_only_its_folder_and_ejects(worker_env, monkeypatc
     assert ejected == [target]
 
 
-def test_cancelling_today_throws_away_everything_read_so_far(worker_env, monkeypatch):
+class Writes(Scripted):
+    """Leaves an image in its folder, then returns or raises like Scripted. When
+    stopped, says it kept `kept` (an Outcome), or nothing."""
+
+    def __init__(self, ident, result, kept=None):
+        super().__init__(ident, result)
+        self.kept = kept
+
+    def run(self, job, out):
+        with open(os.path.join(out, f"{self.id}.img"), "wb") as f:
+            f.write(b"what was read")
+        return super().run(job, out)
+
+    def stopped(self, job, out):
+        return self.kept
+
+
+ZIP = Target(kind="removable", id="disk9", name="Zip disk", label="GAME", size=100_000)
+
+
+def receipt_of(work, result):
+    with open(os.path.join(work, result["name"], RECEIPT_NAME), encoding="utf-8") as f:
+        return f.read()
+
+
+@pytest.mark.parametrize("stop, reason", [(Cancelled(), "cancelled"), (DiskGone(), "gone")])
+def test_stopping_keeps_what_was_read_in_a_cancelled_folder(worker_env, monkeypatch, stop, reason):
+    work, ejected, remounted = worker_env
+    chain = [Writes("first", Outcome("partial", bad_bytes=512)), Scripted("second", stop)]
+    monkeypatch.setattr(worker, "chain_for", lambda target: chain)
+    result = run_job(ZIP, FakeLink(), ARGS)
+    assert result["type"] == "done" and result["stopped"] == reason
+    assert result["name"].endswith(" CANCELLED")
+    assert sorted(os.listdir(work / result["name"])) == [RECEIPT_NAME, "first.img"]
+    receipt = receipt_of(work, result)
+    assert "Result:        CANCELLED." in receipt and "About 512 bytes" in receipt
+    assert "  2. second: stopped before it read anything" in receipt
+    assert ejected == [] and remounted == [ZIP]  # left in the drive, to try again
+
+
+def test_what_a_stopped_method_had_read_is_kept_with_whats_missing(worker_env, monkeypatch):
     work, _, _ = worker_env
-    chain = [Scripted("partial", Outcome("partial", bad_bytes=512)), Scripted("x", Cancelled())]
+    kept = Outcome("partial", bad_bytes=60_000, missing="Sectors 80 to 195 weren't read.")
+    monkeypatch.setattr(worker, "chain_for", lambda target: [Writes("copier", Cancelled(), kept)])
+    result = run_job(ZIP, FakeLink(), ARGS)
+    assert sorted(os.listdir(work / result["name"])) == [RECEIPT_NAME, "copier.img"]
+    receipt = receipt_of(work, result)
+    assert "Sectors 80 to 195 weren't read." in receipt
+    assert "  1. copier: stopped partway" in receipt
+
+
+def test_stopping_before_anything_was_read_keeps_nothing(worker_env, monkeypatch):
+    work, _, _ = worker_env
+    chain = [Scripted("x", Outcome("failed")), Writes("y", Cancelled(), kept=None)]
     monkeypatch.setattr(worker, "chain_for", lambda target: chain)
     with pytest.raises(Cancelled):
-        run_job(FLOPPY, FakeLink(), ARGS)
+        run_job(ZIP, FakeLink(), ARGS)
     assert not work.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no Ctrl-C for a windowless process")
+def test_stopping_a_stuck_greaseweazle_keeps_its_tracks_in_a_cancelled_folder(
+    worker_env, monkeypatch
+):
+    # Like gw: on Ctrl-C it writes the tracks read so far to the .scp and exits 1.
+    fake_gw = """
+import signal, sys, time
+log, scp = sys.argv[2], sys.argv[-1]
+def save(*args):
+    open(scp, "wb").write(b"SCP partial")
+    sys.exit(1)
+signal.signal(signal.SIGINT, save)
+open(log, "w").write("T0.0: Raw Flux (3 revs)\\nT0.1: Raw Flux (3 revs)\\n")
+time.sleep(30)  # stuck, and the person clicks Stop
+"""
+    work, _, _ = worker_env
+    monkeypatch.setattr(methods, "self_command", lambda *a: [sys.executable, "-c", fake_gw, *a])
+    monkeypatch.setattr(worker, "chain_for", lambda target: [GreaseweazleRead("A")])
+    link = FakeLink()
+    threading.Timer(1.5, link.cancel.set).start()
+    result = run_job(FLOPPY, link, ARGS)
+    folder = work / result["name"]
+    assert result["stopped"] == "cancelled" and result["name"].endswith(" CANCELLED")
+    assert [p.read_bytes() for p in folder.glob("*.scp")] == [b"SCP partial"]
+    assert "Missing:       Every track after cylinder 0, side 1." in receipt_of(work, result)
 
 
 def test_a_problem_report_has_the_worker_log_with_any_traceback(worker_env, monkeypatch):

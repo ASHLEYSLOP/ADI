@@ -81,6 +81,7 @@ class Job:
     def __init__(self, target, link, work, base, dev_fail=()):
         self.target, self.link, self.work, self.base = target, link, work, base
         self.attempt = 0
+        self.attempts: list[Outcome] = []  # every method's outcome so far, in order
         self.dev_fail = set(dev_fail)
         self.logs = os.path.join(work, "_logs")
         os.makedirs(self.logs, exist_ok=True)
@@ -112,8 +113,11 @@ class Job:
 
 
 def orchestrate(job, methods):
-    """Tries each method in turn. Returns (best outcome or None, every outcome)."""
-    attempts, best = [], None
+    """Tries each method in turn. Returns (best outcome or None, every outcome).
+
+    If it's stopped (Cancelled, DiskGone), what the method it stopped had read is
+    added to job.attempts before the stop goes on up, so it can be kept.
+    """
     for i, method in enumerate(methods):
         job.check_cancel()
         job.attempt = i
@@ -125,33 +129,55 @@ def orchestrate(job, methods):
                 raise RuntimeError("failure forced for testing")
             outcome = method.run(job, out_dir)
         except (Cancelled, DiskGone):
+            outcome = method.stopped(job, out_dir) or Outcome(Status.FAILED)
+            outcome.stopped = True
+            record(job, method, out_dir, outcome)
             raise
         except Exception as e:
             log.exception("%s crashed", method.id)
             outcome = Outcome(Status.FAILED, note=f"{type(e).__name__}: {e}")
-        log.info(
-            "%s: %s, %s bad bytes. %s", method.id, outcome.status, outcome.bad_bytes, outcome.note
-        )
-        outcome.dir, outcome.method = out_dir, method
-        attempts.append(outcome)
+        record(job, method, out_dir, outcome)
         if outcome.status == Status.COMPLETE:
-            return outcome, attempts
-        if outcome.status == Status.PARTIAL and (
-            best is None or outcome.bad_bytes < best.bad_bytes
-        ):
-            best = outcome
-    return best, attempts
+            return outcome, job.attempts
+    return best_of(job.attempts), job.attempts
 
+
+def record(job, method, out_dir, outcome):
+    log.info(
+        "%s: %s%s, %s bad bytes. %s",
+        method.id,
+        outcome.status,
+        " (stopped)" if outcome.stopped else "",
+        outcome.bad_bytes,
+        outcome.note,
+    )
+    outcome.dir, outcome.method = out_dir, method
+    job.attempts.append(outcome)
+
+
+def best_of(attempts):
+    """The partial copy with the least unread, or None. The first wins a tie."""
+    partial = [a for a in attempts if a.status == Status.PARTIAL]
+    return min(partial, key=lambda a: a.bad_bytes) if partial else None
+
+
+# What a receipt says is missing when the method that was stopped couldn't tell.
+UNKNOWN_MISSING = "How much of the disk wasn't read isn't known."
 
 # A problem report copies the small text files tools leave (gw logs, ddrescue maps);
 # anything bigger than this is more noise than help.
 REPORT_FILE_LIMIT = 2_000_000
 
 
-def finalize(job, best, attempts, started):
-    """Builds the finished folder (or a problem report) inside the work folder."""
+def finalize(job, best, attempts, started, stopped=None):
+    """Builds the finished folder (or a problem report) inside the work folder.
+
+    `stopped` says why it ended early ("cancelled" or "gone"), if it did.
+    """
     status = best.status if best else Status.FAILED
-    if best:
+    if best and stopped:
+        name = f"{job.base} {stamp(started)} CANCELLED"
+    elif best:
         name = f"{job.base} {stamp(started)}" + (" INCOMPLETE" if status == Status.PARTIAL else "")
     else:
         name = f"Problem report {stamp(started)}"
@@ -189,7 +215,9 @@ def finalize(job, best, attempts, started):
         "started": started,
         "finished": datetime.datetime.now(),
         "os": os_description(),
-        "attempts": [(a.method.title, a.status, a.note) for a in attempts],
+        "attempts": [(a.method.title, a.status, a.note, a.stopped) for a in attempts],
+        "stopped": stopped,
+        "missing": (best.missing or UNKNOWN_MISSING) if best and best.stopped else "",
     }
     write_receipt(
         final, info, on_progress=lambda f: job.send_status(f"Finishing up… {int(f * 100)}%", f)
@@ -270,17 +298,27 @@ def run_job(target, link, args):
         methods = chain_for(target)
         if not methods:
             raise UserError("no_method", target.kind)
-        best, attempts = orchestrate(job, methods)
+        stopped = None
+        try:
+            best, attempts = orchestrate(job, methods)
+        except (Cancelled, DiskGone) as stop:
+            best, attempts = best_of(job.attempts), job.attempts
+            if best is None:
+                raise  # nothing was read, so there's nothing to keep
+            stopped = "cancelled" if isinstance(stop, Cancelled) else "gone"
+            log.info("stopped (%s), so keeping what was read", stopped)
         log.info("finishing up")
         logs.stop(log_file)  # the copy in a problem report ends here
-        status, final, name = finalize(job, best, attempts, started)
+        status, final, name = finalize(job, best, attempts, started, stopped)
         for leftover in ("_attempts", "_tools", "_logs"):
             shutil.rmtree(os.path.join(work, leftover), ignore_errors=True)
-        if best:
+        if best and not stopped:  # a stopped disk stays in, to try again
             devices.eject(target)
             ejected = True
         hand_over(work, args.uid, args.gid)
         result = {"type": "done", "status": status, "path": final, "name": name}
+        if stopped:
+            result["stopped"] = stopped
         cause = None if best else failure_cause(target, attempts)
         if cause:
             result["hint"] = cause

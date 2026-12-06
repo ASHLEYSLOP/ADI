@@ -604,7 +604,7 @@ class App:
             self.idle(TEXT["crash"])
 
     def finish(self, msg):
-        status, hint = msg.get("status"), msg.get("hint")
+        status, hint, stopped = msg.get("status"), msg.get("hint"), msg.get("stopped")
         try:
             src, name = check_result(msg.get("path"), msg.get("name"))
         except ValueError:
@@ -627,7 +627,14 @@ class App:
             log.info("%s result put in %s", status, dest)
             shutil.rmtree(os.path.dirname(src), ignore_errors=True)  # the emptied ADI-xxxx folder
             self.q.put(
-                {"type": "placed", "status": status, "hint": hint, "dest": dest, "in_home": in_home}
+                {
+                    "type": "placed",
+                    "status": status,
+                    "hint": hint,
+                    "stopped": stopped,
+                    "dest": dest,
+                    "in_home": in_home,
+                }
             )
 
         threading.Thread(target=move, daemon=True).start()
@@ -641,7 +648,11 @@ class App:
                 "that folder gets cleared out."
             )
         else:
-            self.idle(result_text(msg["status"], msg["hint"], msg["dest"], msg["in_home"]))
+            self.idle(
+                result_text(
+                    msg["status"], msg["hint"], msg["dest"], msg["in_home"], msg.get("stopped")
+                )
+            )
             self.show_link(msg["dest"])
         if self.closing:
             self._quit()
@@ -672,11 +683,22 @@ class App:
         self.root.mainloop()
 
 
-def result_text(status, hint, dest, in_home):
+def result_text(status, hint, dest, in_home, stopped=None):
     where = (
         "your Downloads folder" if not in_home else "the “Disk Images” folder in your home folder"
     )
     folder = os.path.basename(dest)
+    if stopped == "cancelled":
+        return (
+            f"Stopped. I saved what I'd read so far in {where}, in “{folder}”. "
+            "Its receipt says what's missing."
+        )
+    if stopped:  # the disk went away
+        return (
+            f"The disk was taken out before I finished. I saved what I'd read in {where}, "
+            f"in “{folder}”, and its receipt says what's missing. Put the disk back in and "
+            "click Make Image to try again."
+        )
     if status == Status.COMPLETE:
         return (
             f"Done! Your image is in {where}, in “{folder}”.\n"

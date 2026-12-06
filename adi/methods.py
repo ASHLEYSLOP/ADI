@@ -34,7 +34,7 @@ from adi.common import (
     self_command,
     tool_env,
 )
-from adi.rescue import rescue_copy, write_bad_sector_map
+from adi.rescue import RescueResult, rescue_copy, write_bad_sector_map
 
 log = logging.getLogger(__name__)
 
@@ -45,11 +45,13 @@ UNKNOWN_AMOUNT = 1 << 30
 
 
 class Outcome:
-    def __init__(self, status, note="", bad_bytes=0, description=""):
+    def __init__(self, status, note="", bad_bytes=0, description="", missing=""):
         self.status = status  # a Status
         self.note = note  # short technical detail for the receipt
         self.bad_bytes = bad_bytes  # unreadable bytes, for picking the best partial copy
         self.description = description
+        self.missing = missing  # for a method that was stopped: what it hadn't read, in words
+        self.stopped = False  # the method was stopped partway (Stop, or the disk went away)
         self.dir = None
         self.method = None
 
@@ -63,6 +65,27 @@ class Method:
 
     def run(self, job, out):
         raise NotImplementedError
+
+    def stopped(self, job, out):
+        """What this method had read when it was stopped partway (by Stop, or the disk
+        going away), as an Outcome, or None if it had read nothing worth keeping.
+
+        Its files stay where they are. This keeps anything that isn't a log, without
+        knowing how much is missing; a method that can tell says so instead.
+        """
+        wrote = any(
+            os.path.getsize(os.path.join(dirpath, n)) > 0
+            for dirpath, _, names in os.walk(out)
+            for n in names
+            if not n.endswith((".txt", ".log"))
+        )
+        if not wrote:
+            return None
+        return Outcome(
+            Status.PARTIAL,
+            bad_bytes=UNKNOWN_AMOUNT,
+            description=f"what {self.title} had written when it was stopped",
+        )
 
 
 def chain_for(target):
@@ -421,6 +444,8 @@ class RescueCopy(Method):
         self.variant = variant
         self.id = "rescue" if variant == "primary" else "rescue-alt"
         self.title = "ADI's copier" if variant == "primary" else "ADI's copier (second device path)"
+        self.copied = RescueResult()  # what's been read, kept up to date while copying
+        self.path = self.image = self.kind = ""
 
     def available(self, target):
         return (
@@ -429,45 +454,81 @@ class RescueCopy(Method):
         )
 
     def run(self, job, out):
-        path = rawdev.device_path(job.target, self.variant)
+        self.path = rawdev.device_path(job.target, self.variant)
         optical = job.target.kind == "optical"
-        dev = rawdev.open_device(path, job.target.kind)
+        dev = rawdev.open_device(self.path, job.target.kind)
         # A drive that hands out whole raw CD sectors gives a BIN, not an ISO.
         if not optical:
-            ext, kind = ".img", "raw sector image"
+            ext, self.kind = ".img", "raw sector image"
         elif dev.sector_size == RAW_CD_SECTOR:
-            ext, kind = ".bin", "raw CD sectors (BIN)"
+            ext, self.kind = ".bin", "raw CD sectors (BIN)"
         else:
-            ext, kind = ".iso", "ISO (data only)"
-        image = os.path.join(out, job.base + ext)
+            ext, self.kind = ".iso", "ISO (data only)"
+        self.image = os.path.join(out, job.base + ext)
         try:
-            result = rescue_copy(
+            rescue_copy(
                 dev,
-                image,
+                self.image,
                 on_progress=lambda f, s: job.progress(f, stubborn=s),
                 check_cancel=job.check_cancel,
                 retries=2 if optical else 3,
+                result=self.copied,
             )
         finally:
             dev.close()
-        desc = (
-            f"{kind}: {result.sectors:,} sectors of {result.sector_size} bytes "
-            f"read from {path} by ADI's copier"
-        )
+        result = self.copied
         if result.nothing_read:
-            os.remove(image)
-            return Outcome(Status.FAILED, note=f"no sector of {path} could be read")
+            os.remove(self.image)
+            return Outcome(Status.FAILED, note=f"no sector of {self.path} could be read")
         if result.bad:
-            write_bad_sector_map(
-                os.path.join(out, job.base + " unreadable sectors.txt"), result, path
-            )
+            self._write_map(job, out)
             return Outcome(
                 Status.PARTIAL,
                 bad_bytes=result.bad_bytes,
-                description=desc,
+                description=self._description(),
                 note=f"{len(result.bad):,} unreadable sectors, filled with zeros",
             )
-        return Outcome(Status.COMPLETE, description=desc)
+        return Outcome(Status.COMPLETE, description=self._description())
+
+    def stopped(self, job, out):
+        result = self.copied
+        if not os.path.exists(self.image) or not result.sectors or result.nothing_read:
+            if os.path.exists(self.image):
+                os.remove(self.image)  # all zeros
+            return None
+        if result.bad:
+            self._write_map(job, out)
+        if result.untried:
+            stop = result.sectors - result.untried
+            missing = (
+                f"It was stopped at sector {stop:,} of {result.sectors:,}, so nothing "
+                "from there on was read"
+            )
+            if result.bad:
+                missing += f", and {len(result.bad):,} sectors before it couldn't be"
+            missing += ". All of that is filled with zeros."
+        else:
+            missing = (
+                f"{len(result.bad):,} sectors couldn't be read (it was stopped while trying "
+                "them again). They're filled with zeros."
+            )
+        return Outcome(
+            Status.PARTIAL,
+            bad_bytes=result.bad_bytes,
+            description=self._description(),
+            missing=missing,
+        )
+
+    def _description(self):
+        r = self.copied
+        return (
+            f"{self.kind}: {r.sectors:,} sectors of {r.sector_size} bytes "
+            f"read from {self.path} by ADI's copier"
+        )
+
+    def _write_map(self, job, out):
+        path = os.path.join(out, job.base + " unreadable sectors.txt")
+        write_bad_sector_map(path, self.copied, self.path)
 
 
 # ---------------------------------------------------------------- macOS: hdiutil
@@ -676,6 +737,7 @@ class GreaseweazleRead(Method):
         self.drive = drive
         self.id = f"greaseweazle-{drive}"
         self.title = f"Greaseweazle, drive {drive}"
+        self.reached = None  # (cylinder, head) of the last track gw said it read
 
     def available(self, target):
         return target.kind == "flux"
@@ -702,21 +764,42 @@ class GreaseweazleRead(Method):
         def parse(line):  # gw prints "T<cylinder>.<head>: ..." as it reads each track
             m = re.match(r"T(\d+)\.(\d+)", line)
             if m:
-                done = int(m.group(1)) * self.heads + int(m.group(2)) + 1
+                self.reached = int(m.group(1)), int(m.group(2))
+                done = self.reached[0] * self.heads + self.reached[1] + 1
                 job.progress(min(done / tracks, 1.0))
 
         rc = run_tool(job, cmd, log, parse, child_writes_log=True, quiet_limit=self.quiet_limit)
         note = last_lines(log, 2, r"error|fatal|fail")
+        desc = self._description(log)
+        if rc == 0 and os.path.exists(scp) and os.path.getsize(scp) > 0:
+            return Outcome(Status.COMPLETE, description=desc)
+        if os.path.exists(scp) and os.path.getsize(scp) > 0:
+            return Outcome(Status.PARTIAL, bad_bytes=UNKNOWN_AMOUNT, description=desc, note=note)
+        return Outcome(Status.FAILED, note=note or f"gw exited with code {rc}")
+
+    def stopped(self, job, out):
+        # Stopped with Ctrl-C, gw saves the tracks it has read (not on Windows, where
+        # it can only be ended outright).
+        scp = os.path.join(out, job.base + ".scp")
+        if not os.path.exists(scp) or os.path.getsize(scp) == 0:
+            return None
+        if self.reached:
+            missing = "Every track after cylinder {}, side {}.".format(*self.reached)
+        else:
+            missing = "Which tracks were read isn't known."
+        log = os.path.join(out, job.base + " greaseweazle log.txt")
+        return Outcome(
+            Status.PARTIAL,
+            bad_bytes=UNKNOWN_AMOUNT,
+            description=self._description(log),
+            missing=missing,
+        )
+
+    def _description(self, log):
         sides = "both sides" if self.heads == 2 else "one side"
         desc = (
             "raw flux, SuperCard Pro (.scp) format, 3 revolutions per track, "
             f"cylinders 0-{self.cylinders - 1}, {sides}, Greaseweazle drive {self.drive}"
         )
         versions = gw_versions(log)
-        if versions:
-            desc += f" ({versions})"
-        if rc == 0 and os.path.exists(scp) and os.path.getsize(scp) > 0:
-            return Outcome(Status.COMPLETE, description=desc)
-        if os.path.exists(scp) and os.path.getsize(scp) > 0:
-            return Outcome(Status.PARTIAL, bad_bytes=UNKNOWN_AMOUNT, description=desc, note=note)
-        return Outcome(Status.FAILED, note=note or f"gw exited with code {rc}")
+        return f"{desc} ({versions})" if versions else desc

@@ -133,3 +133,48 @@ def test_the_copy_is_on_the_drive_before_anything_hashes_it(tmp_path, monkeypatc
     monkeypatch.setattr(rescue.os, "fsync", synced.append)
     rescue_copy(FakeDevice(make(512 * 64)), str(tmp_path / "x.img"))
     assert len(synced) == 1
+
+
+def stop_after(checks):
+    """A check_cancel that stops the copy on its `checks`+1th call."""
+    calls = [0]
+
+    def check():
+        calls[0] += 1
+        if calls[0] > checks:
+            raise Cancelled()
+
+    return check
+
+
+def test_a_copy_stopped_partway_knows_what_it_read(tmp_path):
+    dev = FakeDevice(make(512 * 100), bad=[5])
+    result = rescue.RescueResult()
+    with pytest.raises(Cancelled):  # 4 chunks of 10 sectors in, the first of them bad
+        rescue_copy(dev, str(tmp_path / "out"), None, stop_after(4), 512 * 10, result=result)
+    assert result.bad == list(range(10)) and result.untried == 60
+    assert result.bad_bytes == 70 * 512 and not result.nothing_read
+
+
+def test_a_copy_stopped_while_retrying_knows_whats_still_unread(tmp_path):
+    dev = FakeDevice(make(512 * 100), bad=[5, 6])
+    result = rescue.RescueResult()
+    with pytest.raises(Cancelled):  # all 10 chunks, then sectors 0, 1 and 2 one at a time
+        rescue_copy(dev, str(tmp_path / "out"), None, stop_after(13), 512 * 10, result=result)
+    assert result.bad == [3, 4, 5, 6, 7, 8, 9] and result.untried == 0
+
+
+def test_a_copy_that_goes_away_knows_what_it_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(rescue, "GONE_AFTER_SECONDS", 0)
+    monkeypatch.setattr(rescue, "RETRY_PAUSE_SECONDS", 0)
+    result = rescue.RescueResult()
+    with pytest.raises(DiskGone):
+        rescue_copy(
+            FakeDevice(make(512 * 100), gone_after=3),
+            str(tmp_path / "out"),
+            None,
+            None,
+            512 * 10,
+            result=result,
+        )
+    assert result.untried == 70 and result.bad == []

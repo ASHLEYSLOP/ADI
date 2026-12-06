@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import textwrap
 import zlib
 
 from adi.common import APP_NAME, VERSION, Status, flush_to_disk, human_size
@@ -37,9 +38,23 @@ def list_files(folder):
     return sorted(out)
 
 
+# Why the image is incomplete when ADI was stopped, by write_receipt's info["stopped"].
+STOPPED = {
+    "cancelled": "CANCELLED. You stopped ADI before it finished.",
+    "gone": "CANCELLED. The disk was taken out, or the drive stopped answering, "
+    "before ADI finished.",
+}
+
+
+def field(name, text):
+    """A receipt line, "Name:" then `text`, wrapped to fit and lined up."""
+    return textwrap.wrap(text, width=79, initial_indent=f"{name:<15}", subsequent_indent=" " * 15)
+
+
 def write_receipt(folder, info, on_progress=None):
     """`info` keys: target, status, method, description, bad_bytes, started, finished,
-    os, attempts (list of (title, status, note)), problem (bool)."""
+    os, attempts (list of (title, status, note, stopped)), problem (bool), and if ADI
+    was stopped, stopped (a STOPPED key) and missing (what the image lacks, or "")."""
     files = list_files(folder)
     total = sum(os.path.getsize(full) for _, full in files) or 1
     done = [0]
@@ -72,7 +87,10 @@ def write_receipt(folder, info, on_progress=None):
     if not info.get("problem"):
         lines.append(f"Made with:     {info['method']}")
         lines.append(f"Image type:    {info['description']}")
-        if info["status"] == Status.COMPLETE and t.kind == "flux":
+        if info.get("stopped"):
+            lines += field("Result:", STOPPED[info["stopped"]])
+            lines += field("Missing:", info.get("missing") or unread(info, t))
+        elif info["status"] == Status.COMPLETE and t.kind == "flux":
             # A flux image is the raw magnetic signal. Nothing has turned it into sectors
             # yet, so nothing says the data on it can be read.
             lines.append("Result:        COMPLETE. Flux was captured on every track. It hasn't")
@@ -91,12 +109,17 @@ def write_receipt(folder, info, on_progress=None):
                 " could not be read; those parts are filled with zeros."
             )
     lines += ["", "Methods tried, in order:"]
-    for i, (title, status, note) in enumerate(info["attempts"], 1):
-        word = {
-            Status.COMPLETE: "worked",
-            Status.PARTIAL: "partly worked",
-            Status.FAILED: "failed",
-        }[status]
+    for i, (title, status, note, *stopped) in enumerate(info["attempts"], 1):
+        if stopped and stopped[0]:
+            word = (
+                "stopped partway" if status == Status.PARTIAL else "stopped before it read anything"
+            )
+        else:
+            word = {
+                Status.COMPLETE: "worked",
+                Status.PARTIAL: "partly worked",
+                Status.FAILED: "failed",
+            }[status]
         lines.append(f"  {i}. {title}: {word}" + (f" ({note})" if note else ""))
     if any(rel.startswith("Other attempts") for rel, _, _ in hashed):
         lines += [
@@ -123,3 +146,11 @@ def write_receipt(folder, info, on_progress=None):
         f.write("\n".join(lines))
     flush_to_disk(path)
     return path
+
+
+def unread(info, target):
+    """What a finished but incomplete image is missing, in words."""
+    if target.kind == "flux":  # nothing is filled with zeros
+        return "The flux read stopped early, so tracks are missing."
+    size = human_size(info["bad_bytes"]) or "some"
+    return f"About {size} could not be read; those parts are filled with zeros."

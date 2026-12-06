@@ -259,3 +259,17 @@ def test_a_disk_that_changed_after_you_picked_it_gets_its_own_message():
     window = Window()
     window.handle({"type": "error", "code": "changed", "detail": "disk9", "gen": 1})
     assert window.said[-1] == gui.TEXT["changed"]
+
+
+@pytest.mark.parametrize(
+    "stopped, start",
+    [("cancelled", "Stopped. I saved what I'd read so far"), ("gone", "The disk was taken out")],
+)
+def test_a_stopped_result_says_what_was_kept_and_where(homes, stopped, start):
+    temp, downloads = homes
+    path = result_folder(temp, "GAME 2026-12-03 14-22 CANCELLED")
+    said, shown = finish(
+        {"path": path, "name": os.path.basename(path), "status": "partial", "stopped": stopped}
+    )
+    assert said[-1].startswith(start) and "“GAME 2026-12-03 14-22 CANCELLED”" in said[-1]
+    assert "receipt says what's missing" in said[-1] and shown
