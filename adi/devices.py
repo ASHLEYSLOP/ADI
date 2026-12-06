@@ -17,6 +17,7 @@ from adi.common import (
     IS_WIN,
     Target,
     UserError,
+    disk_type,
     friendly_kind,
     run_quiet,
 )
@@ -247,10 +248,15 @@ def _scan_linux(result):
         else:
             continue
         size = int(d.get("size") or 0)
-        if size == 0 or (kind == "optical" and _no_disc("/dev/" + d["name"])):
-            result.empty_drives.append(EMPTY_CD if kind == "optical" else EMPTY_OTHER)
-            continue
         model = (d.get("model") or "").strip()
+        if size == 0 or (kind == "optical" and _no_disc("/dev/" + d["name"])):
+            if kind == "optical":
+                result.empty_drives.append(EMPTY_CD)
+            elif disk_type(kind, 0, model) == FLOPPY:  # a USB floppy drive says so in its model
+                result.empty_drives.append(EMPTY_FLOPPY)
+            else:
+                result.empty_drives.append(EMPTY_OTHER)
+            continue
         label = d.get("label") or next(
             (c.get("label") for c in d.get("children", []) if c.get("label")), ""
         )

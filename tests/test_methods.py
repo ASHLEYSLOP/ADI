@@ -89,3 +89,14 @@ def test_adis_copier_has_one_name_everywhere():
     # The README calls it "ADI's copier"; receipts should too, so people can look it up.
     for variant in ("primary", "alternate"):
         assert RescueCopy(variant).title.startswith("ADI's copier")
+
+
+def test_an_empty_usb_floppy_drive_on_linux_is_called_a_floppy_drive(monkeypatch):
+    drives = [
+        {"name": "sdb", "type": "disk", "rm": True, "size": 0, "model": "TEAC FD-05PUB"},
+        {"name": "sdc", "type": "disk", "rm": True, "size": 0, "model": "Generic SD/MMC"},
+    ]
+    monkeypatch.setattr(devices, "_lsblk", lambda: drives)
+    found = devices.Scan()
+    devices._scan_linux(found)
+    assert found.empty_drives == [devices.EMPTY_FLOPPY, devices.EMPTY_OTHER]
