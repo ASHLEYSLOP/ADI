@@ -663,7 +663,7 @@ def flux_receipt(tmp_path, status, **more):
         "started": datetime.datetime(2026, 12, 3, 14, 22, 5),
         "finished": datetime.datetime(2026, 12, 3, 14, 25, 41),
         "os": "macOS 27.0 (arm64)",
-        "attempts": [("Greaseweazle, drive A", status, "")],
+        "attempts": [("Greaseweazle, drive A", status, "", "")],
         **more,
     }
     with open(write_receipt(str(tmp_path), info), encoding="utf-8") as f:
@@ -802,8 +802,8 @@ def test_receipt_text(tmp_path):
         "finished": datetime.datetime(2026, 12, 3, 14, 25, 41),
         "os": "macOS 27.0 (arm64)",
         "attempts": [
-            ("ADI's copier", "partial", "2 unreadable sectors, filled with zeros"),
-            ("dd", "partial", "4 read errors, filled with zeros"),
+            ("ADI's copier", "partial", "2 unreadable sectors, filled with zeros", ""),
+            ("dd", "partial", "4 read errors, filled with zeros", ""),
         ],
     }
     path = write_receipt(str(tmp_path), info)

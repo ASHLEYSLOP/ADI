@@ -129,8 +129,7 @@ def write_receipt(folder, info, on_progress=None):
         if info.get("decoded"):
             lines += field("Decoded:", floppy.in_words(info["decoded"]))
     lines += ["", "Methods tried, in order:"]
-    for i, (title, status, note, *how) in enumerate(info["attempts"], 1):
-        ended = how[0] if how else ""
+    for i, (title, status, note, ended) in enumerate(info["attempts"], 1):
         if ended == "stopped":
             word = (
                 "stopped partway" if status == Status.PARTIAL else "stopped before it read anything"
