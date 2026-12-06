@@ -1,5 +1,6 @@
 """Reading a CD's layout: what a copy of only its data track would lack."""
 
+import errno
 import struct
 from types import SimpleNamespace
 
@@ -157,3 +158,41 @@ def test_on_windows_only_a_cds_layout_is_read(monkeypatch, profile, layout):
     )
     monkeypatch.setattr(adi, "winapi", fake, raising=False)
     assert disc.read_layout(Target(kind="optical", id="E:", name="CD")) == layout
+
+
+def cdrom(tracks, last_session=0, xa=False, multisession_fails=False):
+    """A stand-in for the Linux CD ioctls, for a disc with `tracks` ((number, is data)),
+    whose last session starts at sector `last_session`. The structs are laid out as
+    linux/cdrom.h says (little-endian), not recorded from a drive."""
+    data = dict(tracks)
+
+    def ioctl(fd, request, arg):
+        if request == 0x5305:  # CDROMREADTOCHDR: first and last track
+            return bytes([tracks[0][0], tracks[-1][0]])
+        if request == 0x5306:  # CDROMREADTOCENTRY: track, ADR (low 4 bits), CONTROL...
+            control = 0x4 if data[arg[0]] else 0
+            return struct.pack("<BBBxiB3x", arg[0], control << 4 | 0x1, arg[2], 0, 0)
+        if request == 0x5310:  # CDROMMULTISESSION: the last session's address, xa_flag
+            if multisession_fails:
+                raise OSError(errno.ENOSYS, "Function not implemented")
+            return struct.pack("<iBB2x", last_session, int(xa or last_session > 0), 1)
+        raise AssertionError(f"unexpected ioctl {request:#x}")
+
+    return ioctl
+
+
+@pytest.fixture
+def drive(tmp_path):
+    path = tmp_path / "sr0"  # something to open
+    path.write_bytes(b"")
+    return str(path)
+
+
+def test_linux_reads_which_tracks_are_audio(drive):
+    ioctl = cdrom([(1, True), (2, False), (3, False)])
+    assert disc._linux_layout(drive, ioctl) == Layout(3, 2, 1)
+
+
+def test_linux_sees_a_second_session(drive):
+    ioctl = cdrom([(1, False), (2, True)], last_session=11_400)
+    assert disc._linux_layout(drive, ioctl) == Layout(2, 1, 2)

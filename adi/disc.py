@@ -145,26 +145,30 @@ def _linux_is_cd(path):
     return not any(key.startswith(DVD_OR_BD) and value == "1" for key, _, value in said)
 
 
-def _linux_layout(path):
-    if not IS_LINUX:  # the ioctls and O_NONBLOCK are Linux only
-        return None
-    import fcntl
+def _linux_layout(path, ioctl=None):
+    """The layout from the Linux CD ioctls (linux/cdrom.h), with `ioctl` standing in
+    for fcntl.ioctl in tests."""
+    if ioctl is None:
+        if not IS_LINUX:  # the ioctls are Linux only
+            return None
+        import fcntl
 
+        ioctl = fcntl.ioctl
     CDROMREADTOCHDR, CDROMREADTOCENTRY, CDROMMULTISESSION = 0x5305, 0x5306, 0x5310
     CDROM_LBA = 0x01
-    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))  # no disc: don't wait
     try:
-        first, last = struct.unpack("BB", fcntl.ioctl(fd, CDROMREADTOCHDR, b"\0\0"))
+        first, last = struct.unpack("BB", ioctl(fd, CDROMREADTOCHDR, b"\0\0"))
         audio = 0
         for track in range(first, last + 1):
             # struct cdrom_tocentry: track, adr:4 and ctrl:4 (ctrl in the high bits),
             # format, then the address (an int at offset 4), then datamode.
             entry = struct.pack("BBB5xB3x", track, 0, CDROM_LBA, 0)
-            entry = fcntl.ioctl(fd, CDROMREADTOCENTRY, entry)
+            entry = ioctl(fd, CDROMREADTOCENTRY, entry)
             if not (entry[1] >> 4) & DATA_TRACK:
                 audio += 1
         # struct cdrom_multisession: the last session's address, xa_flag, addr_format.
-        multi = fcntl.ioctl(fd, CDROMMULTISESSION, struct.pack("4xBB2x", 0, CDROM_LBA))
+        multi = ioctl(fd, CDROMMULTISESSION, struct.pack("4xBB2x", 0, CDROM_LBA))
         sessions = 2 if multi[4] else 1
     finally:
         os.close(fd)
