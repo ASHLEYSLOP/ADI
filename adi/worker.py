@@ -38,7 +38,7 @@ from adi.common import (
     stamp,
     work_parent,
 )
-from adi.methods import UNKNOWN_AMOUNT, Outcome, chain_for
+from adi.methods import Outcome, chain_for
 from adi.receipt import RECEIPT_NAME, write_receipt
 
 log = logging.getLogger(__name__)
@@ -283,8 +283,9 @@ def judge_data_copy(job, outcome):
         return
     outcome.lacks_tracks = True
     if outcome.status == Status.COMPLETE:
-        outcome.status, outcome.bad_bytes = Status.PARTIAL, UNKNOWN_AMOUNT
-        outcome.missing = beyond
+        # It keeps its own count of unreadable bytes (none), so among copies of the
+        # data track the cleanest still wins.
+        outcome.status, outcome.missing = Status.PARTIAL, beyond
     else:
         size = human_size(outcome.bad_bytes) or "some"
         outcome.missing = (

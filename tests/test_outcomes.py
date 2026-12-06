@@ -1063,3 +1063,34 @@ def test_a_copy_with_every_track_outranks_a_cleaner_data_track_copy():
     full, data = Outcome("partial", bad_bytes=4096), Outcome("partial", bad_bytes=0)
     data.lacks_tracks = True
     assert best_of([data, full]) is full
+
+
+def test_a_clean_data_track_copy_outranks_one_with_unreadable_parts(worker_env, monkeypatch):
+    work, _, _ = worker_env
+    monkeypatch.setattr(disc, "read_layout", lambda target: Layout(12, 11, 1))
+    chain = [
+        Scripted("redumper", Outcome("failed")),
+        DataCopy("dirty", Outcome("partial", bad_bytes=100_000)),
+        DataCopy("clean", Outcome("complete")),
+    ]
+    monkeypatch.setattr(worker, "chain_for", lambda target: chain)
+    result = run_job(CD, FakeLink(), ARGS)
+    receipt = flat(receipt_of(work, result))
+    assert "Made with: clean" in receipt
+    assert "Result: INCOMPLETE. The disc also has 11 audio tracks, which this copy" in receipt
+
+
+def test_a_data_track_copy_with_unreadable_parts_says_both(worker_env, monkeypatch):
+    work, _, _ = worker_env
+    monkeypatch.setattr(disc, "read_layout", lambda target: Layout(12, 11, 1))
+    chain = [
+        Scripted("redumper", Outcome("failed")),
+        DataCopy("dirty", Outcome("partial", bad_bytes=100_000)),
+    ]
+    monkeypatch.setattr(worker, "chain_for", lambda target: chain)
+    result = run_job(CD, FakeLink(), ARGS)
+    assert flat(receipt_of(work, result)).count(
+        "Result: INCOMPLETE. The disc also has 11 audio tracks, which this copy doesn't have. "
+        "About 100 KB of its data track couldn't be read either; those parts are filled with "
+        "zeros."
+    )
