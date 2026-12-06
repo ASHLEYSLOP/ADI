@@ -246,6 +246,7 @@ def run_job(target, link, args):
     # Inside _logs, so a problem report includes it (finalize copies that folder).
     log_file = logs.start(os.path.join(work, "_logs", "ADI worker.log"))
     log.info("imaging %s", target)
+    prepared = ejected = False
     try:
         need = needed_space(target)
         if need and shutil.disk_usage(work).free < need:
@@ -254,6 +255,7 @@ def run_job(target, link, args):
         job = Job(target, link, work, base, args.dev_fail.split(",") if args.dev_fail else ())
         job.send_status("Getting the disk ready…")
         devices.prepare(target)
+        prepared = True
         methods = chain_for(target)
         if not methods:
             raise UserError("no_method", target.kind)
@@ -265,6 +267,7 @@ def run_job(target, link, args):
             shutil.rmtree(os.path.join(work, leftover), ignore_errors=True)
         if best:
             devices.eject(target)
+            ejected = True
         hand_over(work, args.uid, args.gid)
         result = {"type": "done", "status": status, "path": final, "name": name}
         cause = None if best else failure_cause(target, attempts)
@@ -275,6 +278,9 @@ def run_job(target, link, args):
         logs.stop(log_file)
         shutil.rmtree(work, ignore_errors=True)
         raise
+    finally:
+        if prepared and not ejected:
+            devices.remount(target)
 
 
 def worker_main(argv):

@@ -437,14 +437,18 @@ def test_space_needed(tmp_path):
 
 @pytest.fixture
 def worker_env(tmp_path, monkeypatch):
-    """run_job with the disk handling stubbed out; returns (work folder, ejected targets)."""
+    """run_job with the disk handling stubbed out.
+
+    Returns (work folder, targets ejected, targets remounted)."""
     work = tmp_path / "ADI-work"
     ejected: list[Target] = []
+    remounted: list[Target] = []
+    monkeypatch.setattr(worker.devices, "remount", remounted.append)
     monkeypatch.setattr(worker, "make_work_dir", lambda parent: (work.mkdir(), str(work))[1])
     monkeypatch.setattr(worker.devices, "revalidate", lambda target, allow_virtual: target)
     monkeypatch.setattr(worker.devices, "prepare", lambda target: None)
     monkeypatch.setattr(worker.devices, "eject", ejected.append)
-    return work, ejected
+    return work, ejected, remounted
 
 
 ARGS = argparse.Namespace(work_parent="", dev_fail="", uid=-1, gid=-1, allow_virtual=False)
@@ -452,7 +456,7 @@ FLOPPY = Target(kind="flux", id="/dev/ttyACM0", name="Floppy (Greaseweazle)", si
 
 
 def test_greaseweazle_hint_when_every_drive_says_no_index(worker_env, monkeypatch):
-    work, ejected = worker_env
+    work, ejected, _ = worker_env
     chain = [Scripted(d, Outcome("failed", note="Command Failed: No Index")) for d in "AB01"]
     monkeypatch.setattr(worker, "chain_for", lambda target: chain)
     result = run_job(FLOPPY, FakeLink(), ARGS)
@@ -480,7 +484,7 @@ def test_a_failed_job_says_why_when_the_notes_tell(worker_env, monkeypatch, note
 
 
 def test_a_finished_job_leaves_only_its_folder_and_ejects(worker_env, monkeypatch):
-    work, ejected = worker_env
+    work, ejected, _ = worker_env
 
     class Writes(Method):
         id = title = "ok"
@@ -501,7 +505,7 @@ def test_a_finished_job_leaves_only_its_folder_and_ejects(worker_env, monkeypatc
 
 
 def test_cancelling_today_throws_away_everything_read_so_far(worker_env, monkeypatch):
-    work, _ = worker_env
+    work, _, _ = worker_env
     chain = [Scripted("partial", Outcome("partial", bad_bytes=512)), Scripted("x", Cancelled())]
     monkeypatch.setattr(worker, "chain_for", lambda target: chain)
     with pytest.raises(Cancelled):
@@ -510,7 +514,7 @@ def test_cancelling_today_throws_away_everything_read_so_far(worker_env, monkeyp
 
 
 def test_a_problem_report_has_the_worker_log_with_any_traceback(worker_env, monkeypatch):
-    work, _ = worker_env
+    work, _, _ = worker_env
     chain = [Scripted("boom", ValueError("kaboom")), Scripted("no", Outcome("failed"))]
     monkeypatch.setattr(worker, "chain_for", lambda target: chain)
     result = run_job(FLOPPY, FakeLink(), ARGS)
@@ -521,8 +525,21 @@ def test_a_problem_report_has_the_worker_log_with_any_traceback(worker_env, monk
     assert "no: failed" in text
 
 
+@pytest.mark.parametrize("end", ["failed", "cancelled"])
+def test_a_disk_that_isnt_ejected_is_mounted_again(worker_env, monkeypatch, end):
+    _, ejected, remounted = worker_env
+    last = Outcome("failed") if end == "failed" else Cancelled()
+    monkeypatch.setattr(worker, "chain_for", lambda target: [Scripted("x", last)])
+    target = Target(kind="removable", id="disk9", name="Floppy disk", size=0)
+    try:
+        run_job(target, FakeLink(), ARGS)
+    except Cancelled:
+        pass
+    assert ejected == [] and remounted == [target]
+
+
 def test_not_enough_space_stops_before_reading(worker_env, monkeypatch):
-    work, _ = worker_env
+    work, _, _ = worker_env
     monkeypatch.setattr(worker.shutil, "disk_usage", lambda p: SimpleNamespace(free=0))
     target = Target(kind="removable", id="disk9", name="Floppy disk", size=1474560)
     with pytest.raises(UserError) as e:

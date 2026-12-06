@@ -280,6 +280,17 @@ def prepare(target):
         _prepare_linux(target)
 
 
+def remount(target):
+    """Mounts the disk again after prepare(), when it isn't being ejected (after a
+    failure or a stop), so it shows up in Finder again instead of only after replugging.
+
+    Linux isn't covered: prepare() unmounted it as root, and mounting it back for the
+    signed-in person is the desktop's job, which it does when the disk is next plugged in.
+    """
+    if IS_MAC and target.kind != "flux" and not target.extra.get("virtual"):
+        run_quiet(["diskutil", "mountDisk", target.id])
+
+
 def eject(target):
     if target.kind == "flux" or target.extra.get("virtual"):
         return
