@@ -12,6 +12,10 @@ import subprocess
 
 from adi.common import APP_NAME, IS_LINUX, IS_MAC, IS_WIN, NO_WINDOW, self_command
 
+# How each password prompt reports that it was closed or refused.
+APPLESCRIPT_CANCELLED = "-128"  # osascript's "User canceled" error number
+PKEXEC_DISMISSED, PKEXEC_NOT_AUTHORIZED = 126, 127
+
 
 class AuthCancelled(Exception):
     """The person closed the password prompt."""
@@ -33,9 +37,9 @@ class Launch:
 
     def auth_cancelled(self, code):
         if self.kind == "osascript":
-            return code != 0 and "-128" in self.stderr
+            return code != 0 and APPLESCRIPT_CANCELLED in self.stderr
         if self.kind == "pkexec":
-            return code in (126, 127)
+            return code in (PKEXEC_DISMISSED, PKEXEC_NOT_AUTHORIZED)
         return False
 
     def kill(self):
@@ -60,6 +64,7 @@ def will_ask(need_admin):
         return os.geteuid() != 0
     if IS_WIN:
         from adi import winapi
+
         return not winapi.is_elevated()
     return IS_LINUX and os.geteuid() != 0 and shutil.which("pkexec") is not None
 
@@ -69,22 +74,38 @@ def launch_worker(args, need_admin):
     if need_admin and IS_MAC and os.geteuid() != 0:
         shell = " ".join(shlex.quote(a) for a in argv) + " >/dev/null 2>&1"
         prompt = f"{APP_NAME} needs your password to read the disk."
-        script = (f"do shell script {_applescript_string(shell)} "
-                  f"with prompt {_applescript_string(prompt)} with administrator privileges")
-        proc = subprocess.Popen(["osascript", "-e", script], stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        script = (
+            f"do shell script {_applescript_string(shell)} "
+            f"with prompt {_applescript_string(prompt)} with administrator privileges"
+        )
+        proc = subprocess.Popen(
+            ["osascript", "-e", script],  # ruff: ignore[S607] baseline: review in the cleanup
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
         return Launch(proc, kind="osascript")
     if need_admin and IS_WIN:
         from adi import winapi
+
         if not winapi.is_elevated():
             try:
                 return Launch(elevated=winapi.ElevatedProcess(argv))
             except PermissionError:
-                raise AuthCancelled()
+                raise AuthCancelled()  # ruff: ignore[B904] baseline: review in the cleanup
     if need_admin and IS_LINUX and os.geteuid() != 0 and shutil.which("pkexec"):
-        proc = subprocess.Popen(["pkexec", *argv], stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        proc = subprocess.Popen(
+            ["pkexec", *argv],  # ruff: ignore[S607] baseline: review in the cleanup
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
         return Launch(proc, kind="pkexec")
-    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.PIPE, creationflags=NO_WINDOW)
+    proc = subprocess.Popen(
+        argv,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        creationflags=NO_WINDOW,
+    )
     return Launch(proc)

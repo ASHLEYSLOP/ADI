@@ -29,7 +29,10 @@ class FakeDevice:
             if self.flaky.get(s, 0) > 0:
                 self.flaky[s] -= 1
                 raise OSError(errno.EIO, "Input/output error")
-        return self.data[offset:offset + length]
+        return self.data[offset : offset + length]
+
+    def close(self):
+        pass
 
 
 def make(size=1474560, seed=1):
@@ -53,8 +56,8 @@ def test_bad_sectors_are_zeroed_and_listed(tmp_path):
     got = out.read_bytes()
     assert len(got) == len(data)
     for s in range(2880):
-        chunk = got[s * 512:(s + 1) * 512]
-        assert chunk == (b"\0" * 512 if s in bad else data[s * 512:(s + 1) * 512])
+        chunk = got[s * 512 : (s + 1) * 512]
+        assert chunk == (b"\0" * 512 if s in bad else data[s * 512 : (s + 1) * 512])
 
 
 def test_flaky_sectors_are_recovered_by_retries(tmp_path):
@@ -69,9 +72,11 @@ def test_flaky_sectors_are_recovered_by_retries(tmp_path):
 def test_cd_sector_size_and_odd_length(tmp_path):
     data = make(2048 * 1001)
     out = tmp_path / "out.iso"
-    result = rescue_copy(FakeDevice(data, sector_size=2048, bad={1000}), str(out), chunk_bytes=65536)
+    result = rescue_copy(
+        FakeDevice(data, sector_size=2048, bad={1000}), str(out), chunk_bytes=65536
+    )
     assert result.bad == [1000] and result.sectors == 1001
-    assert out.read_bytes()[:2048 * 1000] == data[:2048 * 1000]
+    assert out.read_bytes()[: 2048 * 1000] == data[: 2048 * 1000]
 
 
 @pytest.fixture
@@ -113,6 +118,7 @@ def test_cancel_stops(tmp_path):
         calls.append(1)
         if len(calls) > 2:
             raise Cancelled()
+
     with pytest.raises(Cancelled):
         rescue_copy(FakeDevice(make()), str(tmp_path / "x.img"), check_cancel=cancel)
 
@@ -120,3 +126,55 @@ def test_cancel_stops(tmp_path):
 def test_bad_ranges():
     assert bad_ranges([9, 3, 4, 5]) == [(3, 5), (9, 9)]
     assert bad_ranges([]) == []
+
+
+def test_the_copy_is_on_the_drive_before_anything_hashes_it(tmp_path, monkeypatch):
+    synced: list[int] = []
+    monkeypatch.setattr(rescue.os, "fsync", synced.append)
+    rescue_copy(FakeDevice(make(512 * 64)), str(tmp_path / "x.img"))
+    assert len(synced) == 1
+
+
+def stop_after(checks):
+    """A check_cancel that stops the copy on its `checks`+1th call."""
+    calls = [0]
+
+    def check():
+        calls[0] += 1
+        if calls[0] > checks:
+            raise Cancelled()
+
+    return check
+
+
+def test_a_copy_stopped_partway_knows_what_it_read(tmp_path):
+    dev = FakeDevice(make(512 * 100), bad=[5])
+    result = rescue.RescueResult()
+    with pytest.raises(Cancelled):  # 4 chunks of 10 sectors in, the first of them bad
+        rescue_copy(dev, str(tmp_path / "out"), None, stop_after(4), 512 * 10, result=result)
+    assert result.bad == list(range(10)) and result.untried == 60
+    assert result.bad_bytes == 70 * 512 and not result.nothing_read
+
+
+def test_a_copy_stopped_while_retrying_knows_whats_still_unread(tmp_path):
+    dev = FakeDevice(make(512 * 100), bad=[5, 6])
+    result = rescue.RescueResult()
+    with pytest.raises(Cancelled):  # all 10 chunks, then sectors 0, 1 and 2 one at a time
+        rescue_copy(dev, str(tmp_path / "out"), None, stop_after(13), 512 * 10, result=result)
+    assert result.bad == [3, 4, 5, 6, 7, 8, 9] and result.untried == 0
+
+
+def test_a_copy_that_goes_away_knows_what_it_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(rescue, "GONE_AFTER_SECONDS", 0)
+    monkeypatch.setattr(rescue, "RETRY_PAUSE_SECONDS", 0)
+    result = rescue.RescueResult()
+    with pytest.raises(DiskGone):
+        rescue_copy(
+            FakeDevice(make(512 * 100), gone_after=3),
+            str(tmp_path / "out"),
+            None,
+            None,
+            512 * 10,
+            result=result,
+        )
+    assert result.untried == 70 and result.bad == []

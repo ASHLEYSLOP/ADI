@@ -11,8 +11,37 @@ permissions:
   contents: read
 
 jobs:
+  checks:
+    name: Lint and types
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install developer tools
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Pinned versions match requirements*.in
+        run: |
+          python -m uv pip compile -q requirements.in --universal --python-version 3.12 -o requirements.txt
+          python -m uv pip compile -q requirements-dev.in --universal --python-version 3.12 -o requirements-dev.txt
+          git diff --exit-code requirements.txt requirements-dev.txt
+
+      - name: Formatting
+        run: python -m ruff format --check .
+
+      - name: Lint
+        run: python -m ruff check .
+
+      - name: Types, as Mac, Windows and Linux
+        run: python tools/typecheck.py
+
   build:
     name: ${{ matrix.label }}
+    needs: checks
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -26,9 +55,9 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
 
@@ -37,7 +66,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libtk8.6
 
       - name: Install Python packages
-        run: python -m pip install -r requirements.txt pyinstaller pytest
+        run: python -m pip install -r requirements-dev.txt
 
       - name: Unit tests
         run: python -m pytest -q
@@ -73,7 +102,7 @@ jobs:
           esac
           ls -la out
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ${{ matrix.label }}
           path: out/*
@@ -86,7 +115,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           path: out
           merge-multiple: true

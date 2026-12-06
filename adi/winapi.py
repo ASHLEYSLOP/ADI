@@ -1,58 +1,115 @@
 """Windows-only helpers, written with ctypes so ADI needs no extra packages.
 
-Covers: listing removable and CD drives, reading a drive sector by sector,
-ejecting a disc, finding the Downloads folder, and asking for admin rights (UAC).
+Covers: listing removable and CD drives, locking a disk for ADI alone, reading a
+drive sector by sector, ejecting a disc, finding the Downloads folder, and asking for
+admin rights (UAC).
 """
 
 import ctypes
 import struct
 import subprocess
+import sys
 from ctypes import wintypes
+
+from adi.common import data_sector
+from adi.rawdev import size_from_geometry
+
+# Only ever imported on Windows; this also tells the type checker to skip it elsewhere.
+assert sys.platform == "win32"
 
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 shell32 = ctypes.WinDLL("shell32", use_last_error=True)
 ole32 = ctypes.WinDLL("ole32")
 
 GENERIC_READ = 0x80000000
+GENERIC_WRITE = 0x40000000  # needed to lock a volume; ADI never writes with it
 FILE_READ_ATTRIBUTES = 0x80
 FILE_SHARE_READ, FILE_SHARE_WRITE = 1, 2
 OPEN_EXISTING = 3
 INVALID_HANDLE = ctypes.c_void_p(-1).value
 
 DRIVE_REMOVABLE, DRIVE_CDROM = 2, 5
-FILE_DEVICE_CD_ROM, FILE_DEVICE_DISK, FILE_DEVICE_DVD = 0x02, 0x07, 0x33
+FILE_DEVICE_DISK = 0x07
 
 IOCTL_DISK_GET_DRIVE_GEOMETRY = 0x00070000
 IOCTL_DISK_GET_DRIVE_GEOMETRY_EX = 0x000700A0
 IOCTL_DISK_GET_LENGTH_INFO = 0x0007405C
 IOCTL_CDROM_GET_DRIVE_GEOMETRY = 0x0002404C
+IOCTL_CDROM_READ_TOC = 0x00024000
+IOCTL_CDROM_GET_LAST_SESSION = 0x00024038
+IOCTL_CDROM_GET_CONFIGURATION = 0x00024058
 IOCTL_STORAGE_CHECK_VERIFY2 = 0x002D0800
 IOCTL_STORAGE_GET_DEVICE_NUMBER = 0x002D1080
 IOCTL_STORAGE_QUERY_PROPERTY = 0x002D1400
 IOCTL_STORAGE_EJECT_MEDIA = 0x002D4808
 FSCTL_ALLOW_EXTENDED_DASD_IO = 0x00090083
+FSCTL_LOCK_VOLUME = 0x00090018
+FSCTL_UNLOCK_VOLUME = 0x0009001C
+IOCTL_DISK_IS_WRITABLE = 0x00070024
+ERROR_WRITE_PROTECT = 19
+DUPLICATE_SAME_ACCESS = 2
 
 MEM_COMMIT, MEM_RESERVE, MEM_RELEASE, PAGE_READWRITE = 0x1000, 0x2000, 0x8000, 0x04
 
-k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
-                            wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+k32.CreateFileW.argtypes = [
+    wintypes.LPCWSTR,
+    wintypes.DWORD,
+    wintypes.DWORD,
+    wintypes.LPVOID,
+    wintypes.DWORD,
+    wintypes.DWORD,
+    wintypes.HANDLE,
+]
 k32.CreateFileW.restype = wintypes.HANDLE
-k32.DeviceIoControl.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
-                                wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
-                                wintypes.LPVOID]
+k32.DeviceIoControl.argtypes = [
+    wintypes.HANDLE,
+    wintypes.DWORD,
+    wintypes.LPVOID,
+    wintypes.DWORD,
+    wintypes.LPVOID,
+    wintypes.DWORD,
+    ctypes.POINTER(wintypes.DWORD),
+    wintypes.LPVOID,
+]
 k32.DeviceIoControl.restype = wintypes.BOOL
-k32.ReadFile.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD,
-                         ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID]
+k32.ReadFile.argtypes = [
+    wintypes.HANDLE,
+    wintypes.LPVOID,
+    wintypes.DWORD,
+    ctypes.POINTER(wintypes.DWORD),
+    wintypes.LPVOID,
+]
 k32.ReadFile.restype = wintypes.BOOL
 k32.CloseHandle.argtypes = [wintypes.HANDLE]
+k32.GetCurrentProcess.restype = wintypes.HANDLE
+k32.DuplicateHandle.argtypes = [
+    wintypes.HANDLE,
+    wintypes.HANDLE,
+    wintypes.HANDLE,
+    ctypes.POINTER(wintypes.HANDLE),
+    wintypes.DWORD,
+    wintypes.BOOL,
+    wintypes.DWORD,
+]
+k32.DuplicateHandle.restype = wintypes.BOOL
 k32.GetDriveTypeW.argtypes = [wintypes.LPCWSTR]
 k32.GetLogicalDrives.restype = wintypes.DWORD
-k32.GetVolumeInformationW.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD,
-                                      wintypes.LPVOID, wintypes.LPVOID, wintypes.LPVOID,
-                                      wintypes.LPWSTR, wintypes.DWORD]
-k32.GetDiskFreeSpaceExW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_ulonglong),
-                                    ctypes.POINTER(ctypes.c_ulonglong),
-                                    ctypes.POINTER(ctypes.c_ulonglong)]
+k32.GetVolumeInformationW.argtypes = [
+    wintypes.LPCWSTR,
+    wintypes.LPWSTR,
+    wintypes.DWORD,
+    wintypes.LPVOID,
+    wintypes.LPVOID,
+    wintypes.LPVOID,
+    wintypes.LPWSTR,
+    wintypes.DWORD,
+]
+k32.GetDiskFreeSpaceExW.argtypes = [
+    wintypes.LPCWSTR,
+    ctypes.POINTER(ctypes.c_ulonglong),
+    ctypes.POINTER(ctypes.c_ulonglong),
+    ctypes.POINTER(ctypes.c_ulonglong),
+]
 k32.VirtualAlloc.argtypes = [wintypes.LPVOID, ctypes.c_size_t, wintypes.DWORD, wintypes.DWORD]
 k32.VirtualAlloc.restype = wintypes.LPVOID
 k32.VirtualFree.argtypes = [wintypes.LPVOID, ctypes.c_size_t, wintypes.DWORD]
@@ -64,9 +121,13 @@ k32.SetErrorMode.restype = wintypes.UINT
 
 
 class OVERLAPPED(ctypes.Structure):
-    _fields_ = [("Internal", ctypes.c_size_t), ("InternalHigh", ctypes.c_size_t),
-                ("Offset", wintypes.DWORD), ("OffsetHigh", wintypes.DWORD),
-                ("hEvent", wintypes.HANDLE)]
+    _fields_ = [
+        ("Internal", ctypes.c_size_t),
+        ("InternalHigh", ctypes.c_size_t),
+        ("Offset", wintypes.DWORD),
+        ("OffsetHigh", wintypes.DWORD),
+        ("hEvent", wintypes.HANDLE),
+    ]
 
 
 def _err(what):
@@ -82,8 +143,9 @@ def quiet_errors():
 
 
 def open_handle(path, access):
-    h = k32.CreateFileW(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE, None,
-                        OPEN_EXISTING, 0, None)
+    h = k32.CreateFileW(
+        path, access, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, 0, None
+    )
     if h in (None, INVALID_HANDLE):
         return None
     return h
@@ -94,11 +156,12 @@ def ioctl(h, code, inbuf=None, outsize=0):
     out = ctypes.create_string_buffer(outsize) if outsize else None
     got = wintypes.DWORD(0)
     inp = ctypes.create_string_buffer(inbuf, len(inbuf)) if inbuf else None
-    ok = k32.DeviceIoControl(h, code, inp, len(inbuf) if inbuf else 0,
-                             out, outsize, ctypes.byref(got), None)
+    ok = k32.DeviceIoControl(
+        h, code, inp, len(inbuf) if inbuf else 0, out, outsize, ctypes.byref(got), None
+    )
     if not ok:
         return None
-    return out.raw[:got.value] if out is not None else b""
+    return out.raw[: got.value] if out is not None else b""
 
 
 def device_number(h):
@@ -110,7 +173,8 @@ def device_number(h):
 
 
 def device_properties(h):
-    """Vendor, product and whether the media is removable, from STORAGE_DEVICE_DESCRIPTOR."""
+    """Vendor, product, serial number and whether the media is removable, from
+    STORAGE_DEVICE_DESCRIPTOR."""
     query = struct.pack("<II4x", 0, 0)  # StorageDeviceProperty, PropertyStandardQuery
     out = ioctl(h, IOCTL_STORAGE_QUERY_PROPERTY, query, 1024)
     if not out or len(out) < 32:
@@ -120,12 +184,17 @@ def device_properties(h):
         if not offset or offset >= len(out):
             return ""
         end = out.find(b"\0", offset)
-        return out[offset:end if end >= 0 else None].decode("ascii", "replace").strip()
+        return out[offset : end if end >= 0 else None].decode("ascii", "replace").strip()
 
     removable = out[10] != 0
-    vendor_off, product_off, rev_off = struct.unpack_from("<III", out, 12)
-    return {"vendor": text(vendor_off), "product": text(product_off),
-            "revision": text(rev_off), "removable": removable}
+    vendor_off, product_off, rev_off, serial_off = struct.unpack_from("<IIII", out, 12)
+    return {
+        "vendor": text(vendor_off),
+        "product": text(product_off),
+        "revision": text(rev_off),
+        "serial": text(serial_off),
+        "removable": removable,
+    }
 
 
 def volume_label(letter):
@@ -154,9 +223,19 @@ def list_drives():
         dtype = k32.GetDriveTypeW(letter + "\\")
         if dtype not in (DRIVE_REMOVABLE, DRIVE_CDROM):
             continue
-        info = {"letter": letter, "cdrom": dtype == DRIVE_CDROM, "present": False,
-                "devtype": None, "devnum": None, "vendor": "", "product": "",
-                "label": "", "size": 0, "physical_ok": False}
+        info = {
+            "letter": letter,
+            "cdrom": dtype == DRIVE_CDROM,
+            "present": False,
+            "devtype": None,
+            "devnum": None,
+            "vendor": "",
+            "product": "",
+            "serial": "",
+            "label": "",
+            "size": 0,
+            "physical_ok": False,
+        }
         h = open_handle("\\\\.\\" + letter, FILE_READ_ATTRIBUTES)
         if h:
             try:
@@ -167,13 +246,15 @@ def list_drives():
                 props = device_properties(h)
                 if props:
                     info["vendor"], info["product"] = props["vendor"], props["product"]
+                    info["serial"] = props["serial"]
             finally:
                 k32.CloseHandle(h)
         if info["present"]:
             info["label"] = volume_label(letter)
             info["size"] = volume_size(letter)
-            info["physical_ok"] = (not info["cdrom"] and letter not in ("A:", "B:")
-                                   and _physical_drive_matches(info))
+            info["physical_ok"] = (
+                not info["cdrom"] and letter not in ("A:", "B:") and _physical_drive_matches(info)
+            )
         drives.append(info)
     return drives
 
@@ -193,10 +274,95 @@ def _physical_drive_matches(info):
     try:
         props = device_properties(h)
         dn = device_number(h)
-        return bool(props and props["removable"] and props["product"] == info["product"]
-                    and dn and dn[1] == info["devnum"])
+        return bool(
+            props
+            and props["removable"]
+            and props["product"] == info["product"]
+            and dn
+            and dn[1] == info["devnum"]
+        )
     finally:
         k32.CloseHandle(h)
+
+
+# Volumes ADI has locked (\\.\E:), and the handle holding each lock. While a volume
+# is locked, Windows lets nothing else open it, ADI included, so a read of it goes
+# through a copy of that handle (RawWinDevice).
+LOCKED: dict[str, int] = {}
+
+
+def is_writable(letter):
+    """False if the disk in `letter` (E:) is write-protected; True otherwise, or if
+    Windows won't say."""
+    h = open_handle("\\\\.\\" + letter, GENERIC_READ)
+    if not h:
+        return True
+    try:
+        return ioctl(h, IOCTL_DISK_IS_WRITABLE) is not None or (
+            ctypes.get_last_error() != ERROR_WRITE_PROTECT
+        )
+    finally:
+        k32.CloseHandle(h)
+
+
+class VolumeLock:
+    """Asks Windows for a volume (E:) for ADI alone, and holds it until release().
+
+    Windows refuses the first lock on purpose: it tells whatever has the volume open to
+    let go, and a lock asked for again a moment later usually works. So try() is
+    called again and again. It returns 0 once the volume is locked, or else the
+    Windows error: 5 or 32 while something has it open, 21 while the disk isn't
+    ready, 87 if the handle lacks the access a lock needs (ADI's mistake, not busy).
+    """
+
+    def __init__(self, letter):
+        self.path = "\\\\.\\" + letter
+        self.h = None
+
+    @property
+    def opened(self):
+        """Whether the volume could be opened to lock it. Opening it to write is
+        refused (error 5) where a policy denies writing to removable disks: that isn't
+        busy, and trying again won't help."""
+        return self.h is not None
+
+    def try_lock(self):
+        if self.h is None:
+            h = k32.CreateFileW(
+                self.path,
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                0,
+                None,
+            )
+            if h in (None, INVALID_HANDLE):
+                return ctypes.get_last_error()
+            self.h = h
+        if ioctl(self.h, FSCTL_LOCK_VOLUME) is None:
+            return ctypes.get_last_error()
+        LOCKED[self.path.upper()] = self.h
+        return 0
+
+    def release(self):
+        if self.h is None:
+            return
+        if LOCKED.pop(self.path.upper(), None) is not None:
+            ioctl(self.h, FSCTL_UNLOCK_VOLUME)
+        k32.CloseHandle(self.h)
+        self.h = None
+
+
+def copy_of_lock(path):
+    """A new handle to the volume at `path` if ADI has locked it, else None."""
+    held = LOCKED.get(path.upper())
+    if held is None:
+        return None
+    me, copy = k32.GetCurrentProcess(), wintypes.HANDLE()
+    if not k32.DuplicateHandle(me, held, me, ctypes.byref(copy), 0, False, DUPLICATE_SAME_ACCESS):
+        raise _err(f"could not use the locked {path}")
+    return copy.value
 
 
 class RawWinDevice:
@@ -207,7 +373,7 @@ class RawWinDevice:
     def __init__(self, path, kind):
         quiet_errors()
         self.path = path
-        self.h = open_handle(path, GENERIC_READ)
+        self.h = copy_of_lock(path) or open_handle(path, GENERIC_READ)
         if not self.h:
             raise _err(f"could not open {path}")
         ioctl(self.h, FSCTL_ALLOW_EXTENDED_DASD_IO)  # read past the end of the filesystem
@@ -215,7 +381,7 @@ class RawWinDevice:
         self.size = self._size()
         if not self.size:
             self.close()
-            raise OSError(f"could not tell how big {path} is")
+            raise OSError(f"could not tell exactly how big {path} is, so didn't guess")
         # Page-aligned buffer: some drives refuse unaligned reads.
         self.buf = k32.VirtualAlloc(None, self.MAX_READ, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)
 
@@ -226,7 +392,7 @@ class RawWinDevice:
                 bps = struct.unpack_from("<I", out, 20)[0]
                 if bps in (512, 1024, 2048, 4096):
                     return bps
-        return 2048 if kind == "optical" else 512
+        return data_sector(kind)
 
     def _size(self):
         out = ioctl(self.h, IOCTL_DISK_GET_LENGTH_INFO, outsize=8)
@@ -235,11 +401,8 @@ class RawWinDevice:
         out = ioctl(self.h, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, outsize=256)
         if out and len(out) >= 32:
             return struct.unpack_from("<q", out, 24)[0]
-        out = ioctl(self.h, IOCTL_DISK_GET_DRIVE_GEOMETRY, outsize=24)
-        if out and len(out) >= 24:
-            cyl, _media, tpc, spt, bps = struct.unpack_from("<qIIII", out)
-            return cyl * tpc * spt * bps
-        return 0
+        # Last, a floppy's layout (only exact for floppies: see size_from_geometry).
+        return size_from_geometry(ioctl(self.h, IOCTL_DISK_GET_DRIVE_GEOMETRY, outsize=24))
 
     def read_at(self, offset, length):
         if length > self.MAX_READ:
@@ -259,6 +422,45 @@ class RawWinDevice:
             self.h = None
 
 
+def read_toc(letter):
+    """The CD's table of contents, as a CDROM_TOC (4 + 100 * 8 bytes), or None."""
+    h = open_handle("\\\\.\\" + letter, GENERIC_READ)
+    if not h:
+        return None
+    try:
+        return ioctl(h, IOCTL_CDROM_READ_TOC, outsize=804)
+    finally:
+        k32.CloseHandle(h)
+
+
+def sessions(letter):
+    """The CD's first and last complete session numbers, or None."""
+    h = open_handle("\\\\.\\" + letter, GENERIC_READ)
+    if not h:
+        return None
+    try:
+        out = ioctl(h, IOCTL_CDROM_GET_LAST_SESSION, outsize=12)  # CDROM_TOC_SESSION_DATA
+        return (out[2], out[3]) if out and len(out) >= 4 else None
+    finally:
+        k32.CloseHandle(h)
+
+
+def disc_profile(letter):
+    """The MMC profile of the disc in the drive (see disc.CD_PROFILES), or None."""
+    h = open_handle("\\\\.\\" + letter, GENERIC_READ)
+    if not h:
+        return None
+    try:
+        # GET_CONFIGURATION_IOCTL_INPUT: the profile list feature (0), only that one
+        # (SCSI_GET_CONFIGURATION_REQUEST_TYPE_ONE, 2), then two reserved pointers.
+        query = struct.pack("<II", 0, 2) + bytes(2 * ctypes.sizeof(ctypes.c_void_p))
+        out = ioctl(h, IOCTL_CDROM_GET_CONFIGURATION, query, 1024)
+        # GET_CONFIGURATION_HEADER: DataLength[4], Reserved[2], CurrentProfile[2].
+        return struct.unpack_from(">H", out, 6)[0] if out and len(out) >= 8 else None
+    finally:
+        k32.CloseHandle(h)
+
+
 def eject(letter):
     h = open_handle("\\\\.\\" + letter, GENERIC_READ)
     if h:
@@ -269,17 +471,29 @@ def eject(letter):
 
 
 class GUID(ctypes.Structure):
-    _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD),
-                ("Data3", wintypes.WORD), ("Data4", ctypes.c_ubyte * 8)]
+    _fields_ = [
+        ("Data1", wintypes.DWORD),
+        ("Data2", wintypes.WORD),
+        ("Data3", wintypes.WORD),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
 
 
 def downloads_folder():
     # FOLDERID_Downloads {374DE290-123F-4565-9164-39C4925E467B}
-    guid = GUID(0x374DE290, 0x123F, 0x4565,
-                (ctypes.c_ubyte * 8)(0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7B))
+    guid = GUID(
+        0x374DE290,
+        0x123F,
+        0x4565,
+        (ctypes.c_ubyte * 8)(0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7B),
+    )
     path = ctypes.c_wchar_p()
-    shell32.SHGetKnownFolderPath.argtypes = [ctypes.POINTER(GUID), wintypes.DWORD,
-                                             wintypes.HANDLE, ctypes.POINTER(ctypes.c_wchar_p)]
+    shell32.SHGetKnownFolderPath.argtypes = [
+        ctypes.POINTER(GUID),
+        wintypes.DWORD,
+        wintypes.HANDLE,
+        ctypes.POINTER(ctypes.c_wchar_p),
+    ]
     if shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(path)) != 0:
         raise OSError("no Downloads folder")
     try:
@@ -291,18 +505,28 @@ def downloads_folder():
 def is_elevated():
     try:
         return bool(shell32.IsUserAnAdmin())
-    except Exception:
+    except Exception:  # ruff: ignore[BLE001] baseline: review in the cleanup
         return False
 
 
 class SHELLEXECUTEINFOW(ctypes.Structure):
-    _fields_ = [("cbSize", wintypes.DWORD), ("fMask", wintypes.ULONG), ("hwnd", wintypes.HWND),
-                ("lpVerb", wintypes.LPCWSTR), ("lpFile", wintypes.LPCWSTR),
-                ("lpParameters", wintypes.LPCWSTR), ("lpDirectory", wintypes.LPCWSTR),
-                ("nShow", ctypes.c_int), ("hInstApp", wintypes.HINSTANCE),
-                ("lpIDList", wintypes.LPVOID), ("lpClass", wintypes.LPCWSTR),
-                ("hkeyClass", wintypes.HKEY), ("dwHotKey", wintypes.DWORD),
-                ("hIconOrMonitor", wintypes.HANDLE), ("hProcess", wintypes.HANDLE)]
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("fMask", wintypes.ULONG),
+        ("hwnd", wintypes.HWND),
+        ("lpVerb", wintypes.LPCWSTR),
+        ("lpFile", wintypes.LPCWSTR),
+        ("lpParameters", wintypes.LPCWSTR),
+        ("lpDirectory", wintypes.LPCWSTR),
+        ("nShow", ctypes.c_int),
+        ("hInstApp", wintypes.HINSTANCE),
+        ("lpIDList", wintypes.LPVOID),
+        ("lpClass", wintypes.LPCWSTR),
+        ("hkeyClass", wintypes.HKEY),
+        ("dwHotKey", wintypes.DWORD),
+        ("hIconOrMonitor", wintypes.HANDLE),
+        ("hProcess", wintypes.HANDLE),
+    ]
 
 
 class ElevatedProcess:
@@ -334,5 +558,5 @@ class ElevatedProcess:
     def kill(self):
         try:
             k32.TerminateProcess(self.h, 1)
-        except Exception:
+        except Exception:  # ruff: ignore[BLE001, S110] baseline: review in the cleanup
             pass
