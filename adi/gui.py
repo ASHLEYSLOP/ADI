@@ -71,6 +71,7 @@ TEXT = {
     "Copy it somewhere else soon: that folder gets cleared out.",
     "no_method": "I don't have a way to read this kind of disk on this computer.",
     "stopped": "Stopped. Click Make Image to start again.",
+    "stopping": "Stopping… I'll save what I've read so far.",
     "tip": "Tip: write-protect floppies first. On a 3½-inch disk, slide the little tab "
     "so you can see through the hole.",
 }
@@ -331,6 +332,16 @@ class App:
             cursor="hand2",
         )
         self.link.bind("<ButtonRelease-1>", lambda e: self.reveal())
+        # Stop: small, under the bar, while a job runs. What's been read is kept.
+        self.stop = tk.Label(
+            self.after_bar,
+            text="Stop",
+            bg=c["bg"],
+            fg=c["link"],
+            font=self.f_link,
+            cursor="hand2",
+        )
+        self.stop.bind("<ButtonRelease-1>", lambda e: self.on_stop())
         self.choices = tk.Frame(self.after_bar, bg=c["bg"])
         self.choice = tk.IntVar(value=-1)
         tk.Label(
@@ -359,6 +370,7 @@ class App:
         self.pending = []
         self.result_path = None
         self.placing = False  # moving a result into Downloads
+        self.stopping = False  # Stop was clicked (or the window closed) during this job
         self.closing = False  # close once the job and that are done
         self.heard = time.monotonic()  # when the worker last said anything
         root.after(100, self.poll)
@@ -410,6 +422,7 @@ class App:
             self.bar["value"] = max(0.0, min(100.0, fraction * 100))
 
     def idle(self, text):
+        self.hide_stop()
         self.set_busy(False, text)
         if self.closing and not self.placing:  # the person closed the window meanwhile
             self._quit()
@@ -421,6 +434,12 @@ class App:
     def hide_link(self):
         self.result_path = None
         self.link.pack_forget()
+
+    def show_stop(self):
+        self.stop.pack(pady=(6, 0))
+
+    def hide_stop(self):
+        self.stop.pack_forget()
 
     def reveal(self):
         p = self.result_path
@@ -510,6 +529,7 @@ class App:
             self.show_choices(found.targets)
 
     def start(self, target):
+        self.stopping = False
         self.set_busy(True, "Getting ready…")
         self.progress(None)
         log.info("imaging %s: %s %s", target.describe(), target.kind, target.id)
@@ -584,8 +604,11 @@ class App:
         self.heard = time.monotonic()
         if kind == "connected":
             self.say("Getting the disk ready…")
+            if not self.stopping:
+                self.show_stop()
         elif kind == "status":
-            self.say(msg["text"])
+            if not self.stopping:  # "Stopping…" stays until the result
+                self.say(msg["text"])
             self.progress(msg.get("fraction"))
         elif kind == "done":
             self.job_done = True
@@ -626,6 +649,7 @@ class App:
             return
         # Moving it can mean copying gigabytes to another drive, so it's done off the
         # window's own thread, which would otherwise freeze.
+        self.hide_stop()
         self.placing = True
         self.say("Finishing up…")
         self.progress(None)
@@ -675,19 +699,35 @@ class App:
             return
         if self.busy and not self.job_done and self.launch:
             # Like Stop: what's been read is kept, so wait for it to be saved first.
-            if not messagebox.askyesno(
-                APP_NAME,
-                "The disk isn't finished yet. Stop, keep what I've read so far, and close?",
-                icon="warning",
-            ):
+            if self.closing:  # closed twice: already on its way
                 return
-            self.channel.send({"type": "cancel"})
+            if not self.stopping:
+                if not messagebox.askyesno(
+                    APP_NAME,
+                    "The disk isn't finished yet. Stop, keep what I've read so far, and close?",
+                    icon="warning",
+                ):
+                    return
+                self.send_stop()
             self.closing = True
             self.say("Stopping… I'll close once what I've read is saved.")
             self.heard = time.monotonic()
             self.root.after(5000, self.close_if_stuck)
             return
         self._quit()
+
+    def on_stop(self):
+        """The Stop button. The worker keeps what it has read, and says when it's saved."""
+        if not self.busy or self.job_done or self.stopping:
+            return
+        self.send_stop()
+        self.say(TEXT["stopping"])
+
+    def send_stop(self):
+        self.stopping = True
+        self.hide_stop()
+        self.channel.send({"type": "cancel"})
+        self.heard = time.monotonic()
 
     def close_if_stuck(self):
         """While stopping to close: closes anyway if the worker has gone quiet."""

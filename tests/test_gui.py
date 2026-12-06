@@ -43,6 +43,7 @@ class Window(gui.App):
         self.busy, self.pending = False, []
         self.job_gen, self.job_done = 1, False
         self.placing = self.closing = self.quit = False
+        self.stopping = self.stop_shown = False
         self.heard = time.monotonic()
         self.channel = cast(gui.Channel, SimpleNamespace(send=self.sent.append))
         self.launch = None
@@ -64,6 +65,12 @@ class Window(gui.App):
 
     def hide_link(self):
         pass
+
+    def show_stop(self):
+        self.stop_shown = True
+
+    def hide_stop(self):
+        self.stop_shown = False
 
     def _quit(self):
         self.quit = True
@@ -335,4 +342,56 @@ def test_closing_gives_up_on_a_worker_that_has_gone_quiet(monkeypatch):
     assert not window.quit  # still within the time it may take
     window.heard -= 2
     window.close_if_stuck()
+    assert window.quit
+
+
+def connected():
+    """A window whose worker has just connected and started reading."""
+    window = Window()
+    window.busy, window.launch = True, object()
+    window.handle({"type": "connected", "gen": 1})
+    return window
+
+
+def test_stop_shows_once_the_worker_is_reading_and_goes_when_its_done():
+    window = connected()
+    assert window.stop_shown
+    window.handle({"type": "cancelled", "gen": 1})
+    assert not window.stop_shown
+
+
+def test_stop_keeps_what_was_read_without_asking(homes, monkeypatch):
+    temp, downloads = homes
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *a, **k: pytest.fail("asked"))
+    window = connected()
+    window.on_stop()
+    window.on_stop()  # a second click changes nothing
+    assert window.sent == [{"type": "cancel"}] and not window.stop_shown
+    assert window.said[-1] == "Stopping… I'll save what I've read so far."
+    window.handle({"type": "status", "gen": 1, "text": "Reading your disk… 45%"})
+    assert window.said[-1] == "Stopping… I'll save what I've read so far."
+    path = result_folder(temp, "GAME 2026-12-03 14-22 CANCELLED")
+    done = {"type": "done", "gen": 1, "status": "partial", "stopped": "cancelled"}
+    window.handle({**done, "path": path, "name": os.path.basename(path)})
+    window.settle()
+    assert window.said[-1].startswith("Stopped. I saved what I'd read so far in")
+    assert os.listdir(downloads) == ["GAME 2026-12-03 14-22 CANCELLED"] and not window.quit
+
+
+def test_stop_before_anything_was_read_says_so():
+    window = connected()
+    window.on_stop()
+    window.handle({"type": "cancelled", "gen": 1})
+    assert window.said[-1] == "Stopped. Click Make Image to start again."
+    assert not window.busy
+
+
+def test_closing_after_stop_doesnt_ask_again(monkeypatch):
+    monkeypatch.setattr(gui.messagebox, "askyesno", lambda *a, **k: pytest.fail("asked"))
+    window = connected()
+    window.on_stop()
+    window.on_close()
+    assert window.sent == [{"type": "cancel"}] and window.closing and not window.quit
+    assert window.said[-1] == "Stopping… I'll close once what I've read is saved."
+    window.handle({"type": "cancelled", "gen": 1})
     assert window.quit
