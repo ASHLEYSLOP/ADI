@@ -29,6 +29,7 @@ import logging
 import os
 import plistlib
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -43,6 +44,7 @@ from adi.common import (
     SUPERDISK,
     ZIP,
     Cancelled,
+    UserError,
     disk_type,
     run_quiet,
 )
@@ -603,11 +605,51 @@ def take_linux_disc(target, disk=None):
     return Access("read while mounted (a disc can't be changed)", disk)
 
 
+# ---------------------------------------------------------------- ADI's own disk
+
+
+def mac_mounts(disk_id, mount_output):
+    """Where `mount` says the Mac disk `disk_id` (disk7) or its volumes are mounted."""
+    pattern = re.compile(rf"^/dev/{re.escape(disk_id)}(?:s\d+)* on (.+) \(")
+    return [m[1] for m in map(pattern.match, mount_output.splitlines()) if m]
+
+
+def mount_points(target):
+    """Where the disk is mounted now, on this system."""
+    if IS_MAC:
+        code, out = run_quiet(["mount"], timeout=10)
+        return mac_mounts(target.id, out) if code == 0 else []
+    if IS_LINUX:
+        return LinuxDisk(target).mounts()
+    if IS_WIN:
+        return [target.id + "\\"]
+    return []
+
+
+def inside(path, places):
+    """Whether `path` is in one of the folders `places`."""
+    path = os.path.normcase(os.path.realpath(path))
+    for place in places:
+        place = os.path.normcase(os.path.realpath(place)).rstrip("/\\")
+        if path == place or path.startswith(place + os.sep):
+            return True
+    return False
+
+
+def runs_from(target):
+    """Whether ADI itself is on the disk: imaging it would mean letting go of the very
+    disk ADI is running from."""
+    return inside(sys.executable, mount_points(target)) or inside(__file__, mount_points(target))
+
+
 def get(target, job):
     """Gets the disk to ADI on this system (see the top of this file): an Access, or
-    None where there's nothing to do."""
+    None where there's nothing to do. Raises UserError("own_disk") if ADI is running
+    from the disk."""
     if target.kind == "flux":  # a Greaseweazle reads the drive, not a disk the system knows
         return None
+    if runs_from(target):
+        raise UserError("own_disk")
     if IS_MAC:
         if target.kind == "optical":
             return take_mac_disc(target)

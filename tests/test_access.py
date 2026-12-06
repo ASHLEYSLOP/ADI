@@ -7,13 +7,14 @@ couldn't be made there (Terminal, Spotlight), it's the same format with that pat
 
 import errno
 import os
+import sys
 import threading
 
 import pytest
 
 from adi import access
 from adi.access import Holder, Judged, MacDisk, judge, mac_answer, take_disk
-from adi.common import Cancelled, Target
+from adi.common import Cancelled, Target, UserError
 from adi.worker import Job
 from tests.test_worker import FakeLink
 
@@ -541,3 +542,34 @@ def test_a_write_protected_linux_disk_stays_mounted(tmp_path, monkeypatch):
 def test_a_linux_disc_is_let_go_of_once_or_read_where_it_is(tmp_path, monkeypatch, error, words):
     linux = Linux(tmp_path, monkeypatch, {DISK: [error], DISK + "/inner": [error]})
     assert access.take_linux_disc(LINUX_FLOPPY, linux.disk()).words == words
+
+
+# ---------------------------------------------------------------- ADI's own disk
+
+MOUNT = (  # `mount` on macOS 27, with the test disk image attached (user name changed)
+    "/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)\n"
+    "devfs on /dev (devfs, local, nobrowse)\n"
+    "/dev/disk7s1 on /Volumes/ADITEST (msdos, local, nodev, nosuid, noowners, noatime, "
+    "fskit, mounted by user)\n"
+    "/dev/disk71s1 on /Volumes/OTHER (msdos, local, nodev, nosuid, noowners)\n"
+)
+
+
+def test_where_a_mac_disk_is_mounted():
+    assert access.mac_mounts("disk7", MOUNT) == ["/Volumes/ADITEST"]
+    assert access.mac_mounts("disk3", MOUNT) == ["/"]
+
+
+def test_inside_a_folder():
+    assert access.inside("/Volumes/ADITEST/ADI.app/Contents/MacOS/ADI", ["/Volumes/ADITEST"])
+    assert not access.inside("/Volumes/ADITESTER/ADI", ["/Volumes/ADITEST"])
+    assert access.inside("/anything", ["/"])
+
+
+def test_adi_wont_image_the_disk_its_running_from(monkeypatch):
+    mac = Mac(monkeypatch, [(0, UNMOUNTED)])
+    here = os.path.dirname(os.path.realpath(sys.executable))  # where ADI is running from
+    monkeypatch.setattr(access, "mount_points", lambda target: [here])
+    with pytest.raises(UserError) as e:
+        access.get(FLOPPY, Asker())
+    assert e.value.code == "own_disk" and mac.unmounts() == []

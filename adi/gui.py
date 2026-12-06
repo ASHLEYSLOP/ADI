@@ -72,6 +72,8 @@ TEXT = {
     "kept": "Something went wrong before I finished. Everything I'd read is in {path}. "
     "Copy it somewhere else soon: that folder gets cleared out.",
     "no_method": "I don't have a way to read this kind of disk on this computer.",
+    "own_disk": "I'm running from the disk you picked, so I can't image it. Copy me onto "
+    "this computer, open me from there, and try again.",
     "stopped": "Stopped. Click Make Image to start again.",
     "stopping": "Stopping… I'll save what I've read so far.",
     "forty": "40-track 5¼-inch disk",
