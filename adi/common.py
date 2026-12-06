@@ -210,6 +210,7 @@ def downloads_dir():
             p = subprocess.run(  # ruff: ignore[PLW1510] baseline: review in the cleanup
                 ["xdg-user-dir", "DOWNLOAD"],  # ruff: ignore[S607] baseline: review in the cleanup
                 capture_output=True,
+                env=tool_env("xdg-user-dir"),
                 text=True,
                 timeout=5,
             ).stdout.strip()
@@ -218,6 +219,30 @@ def downloads_dir():
         except (OSError, subprocess.SubprocessError):
             pass
     return os.path.join(os.path.expanduser("~"), "Downloads")
+
+
+def tool_env(exe):
+    """The environment to start the program `exe` in: None (the same as ours), except
+    for a system program started from the built Linux app.
+
+    There PyInstaller points LD_LIBRARY_PATH at the libraries bundled inside the app,
+    and a system program (lsblk, xdg-open…) started with that can load those instead of
+    the system's own, and fail. PyInstaller keeps the original in LD_LIBRARY_PATH_ORIG.
+    ADI itself and the programs bundled with it (redumper) keep the bundle's setting.
+    """
+    if not (IS_LINUX and getattr(sys, "frozen", False)):
+        return None
+    if os.path.isabs(exe) and (
+        exe == sys.executable or exe.startswith(os.path.join(resource_root(), ""))
+    ):
+        return None
+    env = dict(os.environ)
+    original = env.pop("LD_LIBRARY_PATH_ORIG", None)
+    if original:
+        env["LD_LIBRARY_PATH"] = original
+    else:
+        env.pop("LD_LIBRARY_PATH", None)
+    return env
 
 
 def run_quiet(cmd, timeout=60):
@@ -230,6 +255,7 @@ def run_quiet(cmd, timeout=60):
             timeout=timeout,
             stdin=subprocess.DEVNULL,
             creationflags=NO_WINDOW,
+            env=tool_env(cmd[0]),
             errors="replace",
         )
         return p.returncode, (p.stdout or "") + (p.stderr or "")

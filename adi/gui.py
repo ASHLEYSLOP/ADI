@@ -30,6 +30,7 @@ from adi.common import (
     os_description,
     resource_root,
     run_quiet,
+    tool_env,
     work_parent,
 )
 
@@ -416,7 +417,7 @@ class App:
         elif IS_WIN:
             subprocess.Popen(["explorer", "/select,", os.path.normpath(p)])  # ruff: ignore[S607] baseline: review in the cleanup
         else:
-            subprocess.Popen(["xdg-open", os.path.dirname(p)])  # ruff: ignore[S607] baseline: review in the cleanup
+            subprocess.Popen(["xdg-open", os.path.dirname(p)], env=tool_env("xdg-open"))  # ruff: ignore[S607] baseline: review in the cleanup
 
     def show_choices(self, targets):
         self.pending = targets

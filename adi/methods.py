@@ -30,6 +30,7 @@ from adi.common import (
     redumper_version,
     resource_root,
     self_command,
+    tool_env,
 )
 from adi.rescue import rescue_copy, write_bad_sector_map
 
@@ -125,6 +126,7 @@ def run_tool(
             stderr=subprocess.DEVNULL,
             cwd=cwd,
             creationflags=NO_WINDOW,
+            env=tool_env(cmd[0]),
         )
 
         def tail():
@@ -156,6 +158,7 @@ def run_tool(
             stderr=subprocess.STDOUT,
             cwd=cwd,
             creationflags=NO_WINDOW,
+            env=tool_env(cmd[0]),
         )
 
         def pump():
