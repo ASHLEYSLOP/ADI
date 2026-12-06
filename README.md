@@ -96,8 +96,8 @@ often to stop copying, so a low count doesn't always mean a bad read.
 **40-track disks:** older 5¼-inch disks, such as 360 KB PC disks and most Commodore 64, Apple II and
 Atari 8-bit disks, have 40 tracks or fewer, twice as far apart as on a 1.2 MB disk. To read one in a
 1.2 MB (80-track) drive, tick the **40-track 5¼-inch disk** box under the button. It's there while a
-Greaseweazle is plugged in. In an old 40-track drive, leave it unticked: the box makes the drive
-skip every other track.
+Greaseweazle is plugged in. ADI expects an 80-track 5¼-inch drive (1.2 MB) or a 3½-inch drive.
+Old 40-track drives aren't supported yet.
 
 ## How it reads disks
 ADI tries the best method first and quietly falls back to the next if one fails. If one method only
