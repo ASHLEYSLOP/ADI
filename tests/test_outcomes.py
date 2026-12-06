@@ -1094,3 +1094,41 @@ def test_a_data_track_copy_with_unreadable_parts_says_both(worker_env, monkeypat
         "About 100 KB of its data track couldn't be read either; those parts are filled with "
         "zeros."
     )
+
+
+def stopped_at():
+    """What ADI's copier keeps when it's stopped at 5% of a CD."""
+    return Outcome(
+        "partial",
+        bad_bytes=600_000_000,
+        missing="It was stopped at sector 15,000 of 300,000, so nothing from there on was read.",
+    )
+
+
+def test_a_stopped_data_track_copy_doesnt_outrank_an_earlier_one(worker_env, monkeypatch):
+    work, _, _ = worker_env
+    monkeypatch.setattr(disc, "read_layout", lambda target: Layout(12, 11, 1))
+    chain = [
+        Scripted("redumper", Outcome("failed")),
+        DataCopy("first", Outcome("partial", bad_bytes=100_000)),
+        DataCopy("stopped", Cancelled(), kept=stopped_at()),
+    ]
+    monkeypatch.setattr(worker, "chain_for", lambda target: chain)
+    result = run_job(CD, FakeLink(), ARGS)
+    assert result["name"].endswith(" CANCELLED")
+    assert "Made with: first" in flat(receipt_of(work, result))
+
+
+def test_a_stopped_data_track_copy_says_the_disc_has_more(worker_env, monkeypatch):
+    work, _, _ = worker_env
+    monkeypatch.setattr(disc, "read_layout", lambda target: Layout(12, 11, 1))
+    chain = [
+        Scripted("redumper", Outcome("failed")),
+        DataCopy("stopped", Cancelled(), kept=stopped_at()),
+    ]
+    monkeypatch.setattr(worker, "chain_for", lambda target: chain)
+    result = run_job(CD, FakeLink(), ARGS)
+    assert (
+        "Missing: The disc also has 11 audio tracks, which this copy doesn't have. It was "
+        "stopped at sector 15,000 of 300,000" in flat(receipt_of(work, result))
+    )

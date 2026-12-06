@@ -226,6 +226,8 @@ def orchestrate(job, methods):
         except (Cancelled, DiskGone):
             outcome = method.stopped(job, out_dir) or Outcome(Status.FAILED)
             outcome.stopped = True
+            if method.copies_only_data_track(job.target) and outcome.status != Status.FAILED:
+                judge_data_copy(job, outcome)
             record(job, method, out_dir, outcome)
             raise
         except Exception as e:
@@ -286,6 +288,8 @@ def judge_data_copy(job, outcome):
         # It keeps its own count of unreadable bytes (none), so among copies of the
         # data track the cleanest still wins.
         outcome.status, outcome.missing = Status.PARTIAL, beyond
+    elif outcome.stopped:  # and then what it hadn't reached
+        outcome.missing = f"{beyond} {outcome.missing or UNKNOWN_MISSING}"
     else:
         size = human_size(outcome.bad_bytes) or "some"
         outcome.missing = (
