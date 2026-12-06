@@ -1061,5 +1061,5 @@ def test_a_data_only_disc_still_gets_a_data_track_copy_after_a_partial_dump(
 
 def test_a_copy_with_every_track_outranks_a_cleaner_data_track_copy():
     full, data = Outcome("partial", bad_bytes=4096), Outcome("partial", bad_bytes=0)
-    data.data_only = True
+    data.lacks_tracks = True
     assert best_of([data, full]) is full

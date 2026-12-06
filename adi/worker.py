@@ -231,7 +231,7 @@ def orchestrate(job, methods):
         except Exception as e:
             log.exception("%s crashed", method.id)
             outcome = Outcome(Status.FAILED, note=f"{type(e).__name__}: {e}")
-        if method.data_only(job.target) and outcome.status != Status.FAILED:
+        if method.copies_only_data_track(job.target) and outcome.status != Status.FAILED:
             judge_data_copy(job, outcome)
         record(job, method, out_dir, outcome)
         if outcome.status == Status.COMPLETE:
@@ -256,7 +256,7 @@ def best_of(attempts):
     """The best partial copy, or None: one with every track the disc has over one
     without, then the one with the least unread. The first wins a tie."""
     partial = [a for a in attempts if a.status == Status.PARTIAL]
-    return min(partial, key=lambda a: (a.data_only, a.bad_bytes)) if partial else None
+    return min(partial, key=lambda a: (a.lacks_tracks, a.bad_bytes)) if partial else None
 
 
 CANT_DO_BETTER = "it reads only the data track, so it couldn't do better than the copy above"
@@ -268,7 +268,10 @@ def cant_do_better(job, method):
     can't read."""
     best = best_of(job.attempts)
     return bool(
-        best and not best.data_only and method.data_only(job.target) and job.beyond_data_track()
+        best
+        and not best.lacks_tracks
+        and method.copies_only_data_track(job.target)
+        and job.beyond_data_track()
     )
 
 
@@ -278,7 +281,7 @@ def judge_data_copy(job, outcome):
     beyond = job.beyond_data_track()
     if not beyond:
         return
-    outcome.data_only = True
+    outcome.lacks_tracks = True
     if outcome.status == Status.COMPLETE:
         outcome.status, outcome.bad_bytes = Status.PARTIAL, UNKNOWN_AMOUNT
         outcome.missing = beyond

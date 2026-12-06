@@ -40,8 +40,8 @@ from adi.rescue import RescueResult, rescue_copy, write_bad_sector_map
 log = logging.getLogger(__name__)
 
 
-# bad_bytes for a partial copy when how much is missing isn't known. Only flux reads
-# use it, and they're only ever ranked against each other.
+# bad_bytes for a partial copy when how much is missing isn't known: a flux read cut
+# short, or a method stopped that can't tell. It ranks below any copy that can.
 UNKNOWN_AMOUNT = 1 << 30
 
 
@@ -54,7 +54,9 @@ class Outcome:
         self.missing = missing  # what this copy lacks, in words, when that's known
         self.stopped = False  # the method was stopped partway (Stop, or the disk went away)
         self.skipped = False  # not run: it couldn't have done better than an earlier copy
-        self.data_only = False  # a CD copy without the audio tracks or sessions it has
+        # A copy of only a CD's data track, of a disc known to have more (audio tracks,
+        # more tracks or sessions): every copy that has them outranks it.
+        self.lacks_tracks = False
         self.decoded = None  # for a flux image, how much of it decodes (adi.floppy.check)
         self.dir = None
         self.method = None
@@ -65,13 +67,13 @@ class Method:
     title = "method"
     # True for a method that reads a CD the way the system hands it out: its data
     # track only. That's all of a data-only CD or a DVD, but not of one with audio
-    # tracks or more sessions (see disc.py).
+    # tracks or more sessions (see disc.py). copies_only_data_track() applies it.
     data_track_only = False
 
     def available(self, target):
         return True
 
-    def data_only(self, target):
+    def copies_only_data_track(self, target):
         """True if this method's copy of `target` can hold only a CD's data track."""
         return self.data_track_only and target.kind == "optical"
 
