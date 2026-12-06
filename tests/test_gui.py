@@ -1,6 +1,7 @@
 """The window's handling of a worker's result, without opening a window."""
 
 import os
+import queue
 from types import SimpleNamespace
 
 import pytest
@@ -88,3 +89,31 @@ def test_place_refuses_a_name_that_leads_out_of_downloads(homes, tmp_path):
         with pytest.raises(ValueError):
             gui.place(src, name)
     assert os.path.isdir(src) and not (tmp_path / "outside").exists()
+
+
+def test_a_worker_crash_is_logged_with_its_traceback(caplog):
+    said: list[str] = []
+    window = SimpleNamespace(job_gen=1, job_done=False, idle=said.append)
+    detail = 'Traceback (most recent call last):\n  File "worker.py"\nValueError: kaboom\n'
+    gui.App.handle(window, {"type": "error", "code": "crash", "detail": detail, "gen": 1})  # type: ignore[arg-type]  # a stand-in
+    assert said == [gui.TEXT["crash"]]
+    assert "ValueError: kaboom" in caplog.text
+
+
+def test_a_failed_disk_scan_is_logged(caplog, monkeypatch):
+    def scan(allow_virtual):
+        raise OSError("diskutil went away")
+
+    monkeypatch.setattr(gui.devices, "scan", scan)
+    q: queue.Queue[dict] = queue.Queue()
+    window = SimpleNamespace(
+        busy=False,
+        pending=[],
+        hide_link=lambda: None,
+        set_busy=lambda busy, text=None: None,
+        progress=lambda fraction: None,
+        q=q,
+    )
+    gui.App.on_click(window)  # type: ignore[arg-type]  # a stand-in
+    assert q.get(timeout=3)["scan"].targets == []
+    assert "diskutil went away" in caplog.text

@@ -10,6 +10,7 @@ with admin rights never writes anywhere else.
 import argparse
 import datetime
 import json
+import logging
 import os
 import shutil
 import socket
@@ -18,7 +19,7 @@ import threading
 import time
 import traceback
 
-from adi import devices
+from adi import devices, logs
 from adi.common import (
     IS_WIN,
     Cancelled,
@@ -33,6 +34,8 @@ from adi.common import (
 )
 from adi.methods import NO_INDEX_PATTERN, chain_for
 from adi.receipt import write_receipt
+
+log = logging.getLogger(__name__)
 
 
 class Link:
@@ -121,10 +124,14 @@ def orchestrate(job, methods):
             outcome = method.run(job, out_dir)
         except (Cancelled, DiskGone):
             raise
-        except Exception as e:  # ruff: ignore[BLE001] baseline: review in the cleanup
+        except Exception as e:
+            log.exception("%s crashed", method.id)
             from adi.methods import Outcome
 
             outcome = Outcome("failed", note=f"{type(e).__name__}: {e}")
+        log.info(
+            "%s: %s, %s bad bytes. %s", method.id, outcome.status, outcome.bad_bytes, outcome.note
+        )
         outcome.dir, outcome.method = out_dir, method
         attempts.append(outcome)
         if outcome.status == "complete":
@@ -208,6 +215,9 @@ def run_job(target, link, args):
     started = datetime.datetime.now()
     target = devices.revalidate(target, args.allow_virtual)
     work = make_work_dir(args.work_parent)
+    # Inside _logs, so a problem report includes it (finalize copies that folder).
+    log_file = logs.start(os.path.join(work, "_logs", "ADI worker.log"))
+    log.info("imaging %s", target)
     try:
         need = needed_space(target)
         if need and shutil.disk_usage(work).free < need:
@@ -220,6 +230,8 @@ def run_job(target, link, args):
         if not methods:
             raise UserError("no_method", target.kind)
         best, attempts = orchestrate(job, methods)
+        log.info("finishing up")
+        logs.stop(log_file)  # the copy in a problem report ends here
         status, final, name = finalize(job, best, attempts, started)
         for leftover in ("_attempts", "_tools", "_logs"):
             shutil.rmtree(os.path.join(work, leftover), ignore_errors=True)
@@ -235,6 +247,7 @@ def run_job(target, link, args):
             result["hint"] = "greaseweazle"
         return result
     except BaseException:
+        logs.stop(log_file)
         shutil.rmtree(work, ignore_errors=True)
         raise
 
@@ -250,6 +263,7 @@ def worker_main(argv):
     p.add_argument("--allow-virtual", action="store_true")
     p.add_argument("--dev-fail", default="")
     args = p.parse_args(argv)
+    logs.log_uncaught()
 
     link = Link(args.port, args.token)
     try:

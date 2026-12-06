@@ -6,6 +6,7 @@ and stops at the first complete one.
 """
 
 import io
+import logging
 import os
 import re
 import shutil
@@ -28,6 +29,8 @@ from adi.common import (
     self_command,
 )
 from adi.rescue import rescue_copy, write_bad_sector_map
+
+log = logging.getLogger(__name__)
 
 
 class Outcome:
@@ -80,6 +83,7 @@ def run_tool(job, cmd, log_path, parse=None, cwd=None, child_writes_log=False):
     Stops the tool and raises Cancelled if the person closes the window.
     """
     lines_done = threading.Event()
+    unreadable: list[str] = []  # lines `parse` choked on
 
     def feed(buffer):
         parts = re.split(r"[\r\n]", buffer)
@@ -87,8 +91,10 @@ def run_tool(job, cmd, log_path, parse=None, cwd=None, child_writes_log=False):
             if part.strip() and parse:
                 try:
                     parse(part)
-                except Exception:  # ruff: ignore[BLE001, S110] baseline: review in the cleanup
-                    pass
+                except Exception:  # a progress line we can't follow mustn't stop the read
+                    if not unreadable:  # once is enough to see what changed
+                        log.warning("couldn't follow %s's output: %r", cmd[0], part, exc_info=True)
+                    unreadable.append(part)
         return parts[-1]
 
     if child_writes_log:

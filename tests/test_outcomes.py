@@ -459,6 +459,18 @@ def test_cancelling_today_throws_away_everything_read_so_far(worker_env, monkeyp
     assert not work.exists()
 
 
+def test_a_problem_report_has_the_worker_log_with_any_traceback(worker_env, monkeypatch):
+    work, _ = worker_env
+    chain = [Scripted("boom", ValueError("kaboom")), Scripted("no", Outcome("failed"))]
+    monkeypatch.setattr(worker, "chain_for", lambda target: chain)
+    result = run_job(FLOPPY, FakeLink(), ARGS)
+    logs = os.path.join(work, result["name"], "Logs")
+    with open(os.path.join(logs, "ADI worker.log"), encoding="utf-8") as f:
+        text = f.read()
+    assert "Traceback" in text and "ValueError: kaboom" in text
+    assert "no: failed" in text
+
+
 def test_not_enough_space_stops_before_reading(worker_env, monkeypatch):
     work, _ = worker_env
     monkeypatch.setattr(worker.shutil, "disk_usage", lambda p: SimpleNamespace(free=0))

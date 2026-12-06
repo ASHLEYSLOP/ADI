@@ -1,6 +1,7 @@
 """The window: one big Make Image button and a line of plain-English text under it."""
 
 import json
+import logging
 import os
 import queue
 import secrets
@@ -14,7 +15,7 @@ import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import messagebox, ttk
 
-from adi import devices, elevate
+from adi import devices, elevate, logs
 from adi.common import (
     APP_NAME,
     IS_LINUX,
@@ -23,6 +24,7 @@ from adi.common import (
     VERSION,
     downloads_dir,
     human_size,
+    os_description,
     resource_root,
     run_quiet,
     work_parent,
@@ -32,6 +34,8 @@ from adi.common import (
 # and ADI_DEV_FAIL=rescue,hdiutil makes those methods fail so the fallbacks run.
 ALLOW_VIRTUAL = os.environ.get("ADI_DEV_ALLOW_VIRTUAL") == "1"
 DEV_FAIL = os.environ.get("ADI_DEV_FAIL", "")
+
+log = logging.getLogger(__name__)
 
 TEXT = {
     "ready": "Put your disk in the drive, then click Make Image.",
@@ -326,6 +330,7 @@ class App:
 
         root.bind("<Return>", lambda e: self.on_click())
         root.protocol("WM_DELETE_WINDOW", self.on_close)
+        root.report_callback_exception = lambda *exc: log.error("error in the window", exc_info=exc)
         if IS_MAC:
             root.createcommand("tk::mac::Quit", self.on_close)
             root.createcommand("tkAboutDialog", self.about)
@@ -464,7 +469,8 @@ class App:
         def look():
             try:
                 found = devices.scan(ALLOW_VIRTUAL)
-            except Exception:  # ruff: ignore[BLE001] baseline: review in the cleanup
+            except Exception:
+                log.exception("looking for disks failed")
                 found = devices.Scan()
             self.q.put({"type": "scan", "scan": found})
 
@@ -487,6 +493,7 @@ class App:
     def start(self, target):
         self.set_busy(True, "Getting ready…")
         self.progress(None)
+        log.info("imaging %s: %s %s", target.describe(), target.kind, target.id)
         token = secrets.token_hex(16)
         gen = self.channel.expect(token)
         args = [
@@ -519,13 +526,15 @@ class App:
         except elevate.AuthCancelled:
             self.idle(TEXT["auth"])
             return
-        except Exception:  # ruff: ignore[BLE001] baseline: review in the cleanup
+        except Exception:
+            log.exception("couldn't start the worker")
             self.idle(TEXT["crash"])
             return
         self.launch, self.job_gen, self.job_done = launch, gen, False
 
         def watch():
             code = launch.wait()
+            log.info("the worker exited with code %s %s", code, launch.stderr.strip())
             self.q.put(
                 {"type": "exited", "gen": gen, "code": code, "auth": launch.auth_cancelled(code)}
             )
@@ -558,6 +567,7 @@ class App:
         elif kind == "error":
             self.job_done = True
             code = msg.get("code")
+            log.error("the worker stopped with %r: %s", code, msg.get("detail", ""))
             if code == "space":
                 self.idle(TEXT["space"].format(need=human_size(int(msg.get("detail") or 0))))
             else:
@@ -574,6 +584,7 @@ class App:
 
     def _lost(self, gen):
         if gen == self.job_gen and not self.job_done:
+            log.error("the worker went away without a result")
             self.job_done = True
             self.idle(TEXT["crash"])
 
@@ -582,16 +593,19 @@ class App:
         try:
             src, name = check_result(msg.get("path"), msg.get("name"))
         except ValueError:
+            log.exception("refused the worker's result")
             self.idle(TEXT["crash"])
             return
         try:
             dest, in_home = place(src, name)
         except OSError as e:
+            log.exception("couldn't move %s into place", src)
             self.idle(
                 f"I made the image but couldn't put it in your Downloads folder "
                 f"({e.strerror or e}). It's in {src}."
             )
             return
+        log.info("%s result put in %s", status, dest)
         shutil.rmtree(os.path.dirname(src), ignore_errors=True)  # the emptied ADI-xxxx folder
         where = (
             "your Downloads folder"
@@ -699,4 +713,7 @@ def place(src, name):
 
 
 def run():
+    logs.start(os.path.join(logs.log_dir(), "ADI.log"))
+    logs.log_uncaught()
+    log.info("%s %s on %s", APP_NAME, VERSION, os_description())
     App().run()
