@@ -110,7 +110,7 @@ def app_name(program):
 
 def judge(holder):
     """Whether what holds the disk is nobody, one of the system's helpers, or an app."""
-    base = os.path.basename(holder.program)
+    base = os.path.basename(holder.program).lstrip("-")  # ps calls a login shell "-zsh"
     if holder.pid <= 0 or not base or base in NOBODY:
         return Judged("nobody")
     if base in HELPERS and not holder.writing:

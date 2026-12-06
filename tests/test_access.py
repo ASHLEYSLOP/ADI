@@ -307,6 +307,16 @@ def test_an_app_is_found_even_when_diskutil_names_no_one(monkeypatch):
     assert job.asked == [("sleep", "")]
 
 
+def test_a_terminal_window_in_the_disk_is_named_terminal(monkeypatch):
+    # ps names a Terminal window's login shell "-zsh"; diskutil names it /bin/zsh.
+    lsof = "p812\nc-zsh\nfcwd\na \nn/Volumes/ADITEST\n"
+    terminal = "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"
+    Mac(monkeypatch, [(1, TERMINAL)], lsof=lsof, ps={812: "640 -zsh", 640: f"1 {terminal}"})
+    job = Asker(["anyway"])
+    take(job, MacDisk(FLOPPY))
+    assert job.asked == [("Terminal", "a window's current folder is on it")]
+
+
 # lsof on this Mac with the disk's top folder open only to watch it, as a Finder window
 # holds it (O_EVTONLY; recorded from a process doing that, named Finder here), and a
 # file on it open to read (named mds, Spotlight, here). lsof can't tell the two apart.
