@@ -17,7 +17,7 @@ import threading
 import time
 from typing import cast
 
-from adi import rawdev
+from adi import floppy, rawdev
 from adi.common import (
     IS_LINUX,
     IS_MAC,
@@ -54,6 +54,7 @@ class Outcome:
         self.stopped = False  # the method was stopped partway (Stop, or the disk went away)
         self.skipped = False  # not run: it couldn't have done better than an earlier copy
         self.data_only = False  # a CD copy without the audio tracks or sessions it has
+        self.decoded = None  # for a flux image, how much of it decodes (adi.floppy.check)
         self.dir = None
         self.method = None
 
@@ -786,11 +787,18 @@ class GreaseweazleRead(Method):
         rc = run_tool(job, cmd, log, parse, child_writes_log=True, quiet_limit=self.quiet_limit)
         note = last_lines(log, 2, r"error|fatal|fail")
         desc = self._description(log)
-        if rc == 0 and os.path.exists(scp) and os.path.getsize(scp) > 0:
-            return Outcome(Status.COMPLETE, description=desc)
-        if os.path.exists(scp) and os.path.getsize(scp) > 0:
-            return Outcome(Status.PARTIAL, bad_bytes=UNKNOWN_AMOUNT, description=desc, note=note)
-        return Outcome(Status.FAILED, note=note or f"gw exited with code {rc}")
+        if not os.path.exists(scp) or os.path.getsize(scp) == 0:
+            return Outcome(Status.FAILED, note=note or f"gw exited with code {rc}")
+        if rc == 0:
+            outcome = Outcome(Status.COMPLETE, description=desc)
+        else:
+            outcome = Outcome(Status.PARTIAL, bad_bytes=UNKNOWN_AMOUNT, description=desc, note=note)
+        outcome.decoded = floppy.check(
+            scp,
+            lambda f: job.send_status(f"Checking what was read… {int(f * 100)}%", f),
+            job.cancelled,  # Stop ends the check, and keeps what was read as it is
+        )
+        return outcome
 
     def stopped(self, job, out):
         # Stopped with Ctrl-C, gw saves the tracks it has read (not on Windows, where

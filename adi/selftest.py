@@ -1,7 +1,8 @@
 """`--self-test [OUTFILE]`: checks a build has everything it needs. Used by CI.
 
 It doesn't need a drive: it checks the bundled redumper runs, the drive scan
-runs, Greaseweazle's tool starts, and the built-in copier copies a test image.
+runs, Greaseweazle's tool starts and its decoders read a test floppy, and the
+built-in copier copies a test image.
 """
 
 import os
@@ -97,6 +98,16 @@ def self_test(args):
             raise RuntimeError(f"unexpected gw output: {text[:200]!r}")
         return f"Greaseweazle {greaseweazle.__version__} runs"
 
+    def floppy_check():
+        from adi import floppy
+
+        scp = os.path.join(tempfile.mkdtemp(), "test.scp")
+        floppy.make_test_disk(scp, "amiga.amigados", [0])
+        found = floppy.decode(scp)
+        if found != floppy.Decoded("amiga.amigados", 22, 1760):
+            raise RuntimeError(f"a test disk decoded as {found}")
+        return "decoded a test Amiga track"
+
     def copier_check():
         from adi.rawdev import PosixDevice
         from adi.rescue import rescue_copy
@@ -120,6 +131,7 @@ def self_test(args):
     check("redumper", redumper_check)
     check("drive scan", scan_check)
     check("Greaseweazle", gw_check)
+    check("floppy decoding", floppy_check)
     check("built-in copier", copier_check)
     lines.append("ALL OK" if ok else "SOME CHECKS FAILED")
     text = "\n".join(lines) + "\n"

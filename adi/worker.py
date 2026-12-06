@@ -326,6 +326,7 @@ def finalize(job, best, attempts, started, stopped=None, error=None):
         "stopped": stopped,
         "error": f"{type(error).__name__}: {error}" if error else "",
         "missing": missing(best),
+        "decoded": best.decoded if best else None,
     }
     write_receipt(
         final, info, on_progress=lambda f: job.send_status(f"Finishing up… {int(f * 100)}%", f)

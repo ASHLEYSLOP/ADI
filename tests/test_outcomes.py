@@ -18,6 +18,7 @@ import pytest
 from adi import disc, methods, worker
 from adi.common import APP_NAME, VERSION, Cancelled, DiskGone, Target, UserError
 from adi.disc import Layout
+from adi.floppy import NO_FORMAT, Decoded, make_test_disk
 from adi.methods import (
     Cdrdao,
     DdCopy,
@@ -633,7 +634,7 @@ def test_not_enough_space_stops_before_reading(worker_env, monkeypatch):
 # ---------------------------------------------------------------- the receipt
 
 
-def flux_receipt(tmp_path, status):
+def flux_receipt(tmp_path, status, **more):
     write(tmp_path / "GAME.scp", b"SCP")
     info = {
         "target": FLOPPY,
@@ -645,6 +646,7 @@ def flux_receipt(tmp_path, status):
         "finished": datetime.datetime(2026, 12, 3, 14, 25, 41),
         "os": "macOS 27.0 (arm64)",
         "attempts": [("Greaseweazle, drive A", status, "")],
+        **more,
     }
     with open(write_receipt(str(tmp_path), info), encoding="utf-8") as f:
         return f.read()
@@ -661,6 +663,51 @@ def test_a_partial_flux_receipt_says_the_read_stopped_early(tmp_path):
     text = flux_receipt(tmp_path, "partial")
     assert "INCOMPLETE. The flux read stopped early, so tracks are missing." in text
     assert "filled with zeros" not in text and "GB" not in text
+
+
+def test_a_checked_flux_receipt_says_how_much_decodes(tmp_path):
+    text = flux_receipt(tmp_path, "complete", decoded=Decoded("amiga.amigados", 1423, 1760))
+    assert (
+        "Result: COMPLETE. Flux was captured on every track. Decoded: 1,423 of 1,760 sectors,"
+        " reading it as an Amiga disk (Greaseweazle's amiga.amigados). Tracks a game lays"
+    ) in flat(text)
+    assert "hasn't been decoded" not in flat(text)
+
+
+def test_a_partial_flux_receipt_says_how_much_of_it_decodes(tmp_path):
+    text = flux_receipt(tmp_path, "partial", decoded=Decoded("ibm.1440", 90, 2880))
+    assert (
+        "INCOMPLETE. The flux read stopped early, so tracks are missing. Decoded: 90 of"
+        " 2,880 sectors, reading it as a 1.44 MB PC-style disk"
+    ) in flat(text)
+
+
+def test_a_flux_receipt_says_when_no_usual_format_fits(tmp_path):
+    text = flux_receipt(tmp_path, "complete", decoded=NO_FORMAT)
+    assert "Decoded: None of the usual formats fit" in flat(text)
+
+
+def test_gw_checks_how_much_of_what_it_read_decodes(tmp_path, monkeypatch):
+    made = make_test_disk(tmp_path / "made.scp", "amiga.amigados", [0])
+    monkeypatch.setattr(methods, "run_tool", Tools(gw_step(0, made.read_bytes())))
+    job = make_job(tmp_path, kind="flux")
+    outcome = GreaseweazleRead("A").run(job, out_dir(tmp_path))
+    assert outcome.status == "complete"
+    assert outcome.decoded == Decoded("amiga.amigados", 22, 1760)
+    said = [m["text"] for m in job.link.sent]
+    assert said[0].startswith("Checking what was read… ")
+    assert said[-1] == "Checking what was read… 100%"
+
+
+def test_what_the_check_found_goes_in_the_receipt(worker_env, monkeypatch):
+    work, _, _ = worker_env
+    checked = Outcome("complete")
+    checked.decoded = Decoded("mac.800", 1600, 1600)
+    monkeypatch.setattr(worker, "chain_for", lambda target: [Scripted("gw", checked)])
+    result = run_job(FLOPPY, FakeLink(), ARGS)
+    assert "Decoded: All 1,600 sectors, reading it as an 800 KB Mac disk" in flat(
+        receipt_of(work, result)
+    )
 
 
 def test_the_receipt_flushes_each_file_before_hashing_it(tmp_path, monkeypatch):

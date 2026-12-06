@@ -5,6 +5,7 @@ import os
 import textwrap
 import zlib
 
+from adi import floppy
 from adi.common import APP_NAME, VERSION, Status, flush_to_disk, human_size
 
 RECEIPT_NAME = "About this image.txt"
@@ -63,6 +64,7 @@ def write_receipt(folder, info, on_progress=None):
     """`info` keys: target, status, method, description, bad_bytes, started, finished,
     os, attempts (list of (title, status, note, how it ended: "", "stopped" or
     "skipped")), problem (bool), missing (what the image lacks, in words, or ""),
+    decoded (for a flux image, what adi.floppy.check found, or None),
     and if ADI was stopped, stopped (a STOPPED key) and error (for "error")."""
     files = list_files(folder)
     total = sum(os.path.getsize(full) for _, full in files) or 1
@@ -101,6 +103,8 @@ def write_receipt(folder, info, on_progress=None):
             lines += field("Missing:", info.get("missing") or unread(info, t))
         elif info["status"] == Status.PARTIAL and info.get("missing"):
             lines += field("Result:", f"INCOMPLETE. {info['missing']}")
+        elif info["status"] == Status.COMPLETE and t.kind == "flux" and info.get("decoded"):
+            lines.append("Result:        COMPLETE. Flux was captured on every track.")
         elif info["status"] == Status.COMPLETE and t.kind == "flux":
             # A flux image is the raw magnetic signal. Nothing has turned it into sectors
             # yet, so nothing says the data on it can be read.
@@ -119,6 +123,8 @@ def write_receipt(folder, info, on_progress=None):
                 f"Result:        INCOMPLETE. About {human_size(info['bad_bytes']) or 'some'}"
                 " could not be read; those parts are filled with zeros."
             )
+        if info.get("decoded"):
+            lines += field("Decoded:", floppy.in_words(info["decoded"]))
     lines += ["", "Methods tried, in order:"]
     for i, (title, status, note, *how) in enumerate(info["attempts"], 1):
         ended = how[0] if how else ""
