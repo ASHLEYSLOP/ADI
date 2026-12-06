@@ -14,6 +14,7 @@ import threading
 import time
 import tkinter as tk
 from dataclasses import replace
+from functools import partial
 from tkinter import font as tkfont
 from tkinter import messagebox, ttk
 
@@ -74,6 +75,16 @@ TEXT = {
     "stopped": "Stopped. Click Make Image to start again.",
     "stopping": "Stopping… I'll save what I've read so far.",
     "forty": "40-track 5¼-inch disk",
+    "getting_ready": "Getting the disk ready…",
+    # When an app is using the disk and won't let go (adi/access.py).
+    "busy_app": "{app} is using this disk.",
+    "busy_app_why": "{app} is using this disk ({why}).",
+    "busy": "I only read the disk, so taking over won't change it. Anything {app} was "
+    "saving to the disk could be lost.",
+    "anyway": "Image anyway",
+    "retry": "Try again",
+    "cancel": "Cancel",
+    "cancelling": "Stopping…",
     "tip": "Tip: write-protect floppies first. On a 3½-inch disk, slide the little tab "
     "so you can see through the hole.",
 }
@@ -302,7 +313,9 @@ class App:
         self.f_text = tkfont.Font(family=family, size=14 if IS_MAC else 11)
         small = tkfont.Font(family=family, size=11 if IS_MAC else 9)
         self.f_link = tkfont.Font(family=family, size=14 if IS_MAC else 11, underline=True)
-        wrap = int(370 * scale)
+        self.f_bold = tkfont.Font(family=family, size=14 if IS_MAC else 11, weight="bold")
+        self.wrap = wrap = int(370 * scale)
+        self.scale = scale
 
         frame = tk.Frame(root, bg=c["bg"], padx=int(26 * scale), pady=int(24 * scale))
         frame.pack(fill="both", expand=True)
@@ -389,6 +402,8 @@ class App:
         self.placing = False  # moving a result into Downloads
         self.stopping = False  # Stop was clicked (or the window closed) during this job
         self.closing = False  # close once the job and that are done
+        self.question = None  # the worker's question about an app using the disk, if open
+        self.question_box: tk.Toplevel | None = None
         self.heard = time.monotonic()  # when the worker last said anything
         root.after(100, self.poll)
         threading.Thread(target=self.look_for_greaseweazles, daemon=True).start()
@@ -441,6 +456,7 @@ class App:
             self.bar["value"] = max(0.0, min(100.0, fraction * 100))
 
     def idle(self, text):
+        self.end_question()
         self.hide_stop()
         self.set_busy(False, text)
         if self.closing and not self.placing:  # the person closed the window meanwhile
@@ -644,8 +660,16 @@ class App:
             return
         self.heard = time.monotonic()
         if kind == "connected":
-            self.say("Getting the disk ready…")
+            self.say(TEXT["getting_ready"])
             if not self.stopping:
+                self.show_stop()
+        elif kind == "busy":
+            if not self.stopping:
+                self.ask_busy(msg)
+        elif kind == "busy_over":
+            if msg.get("id") == self.question:  # the app let go while the question was open
+                self.end_question()
+                self.say(TEXT["getting_ready"])
                 self.show_stop()
         elif kind == "status":
             if not self.stopping:  # "Stopping…" stays until the result
@@ -681,6 +705,7 @@ class App:
             self.idle(TEXT["crash"])
 
     def finish(self, msg):
+        self.end_question()
         status, hint, stopped = msg.get("status"), msg.get("hint"), msg.get("stopped")
         try:
             src, name = check_result(msg.get("path"), msg.get("name"))
@@ -766,9 +791,78 @@ class App:
 
     def send_stop(self):
         self.stopping = True
+        self.end_question()
         self.hide_stop()
         self.channel.send({"type": "cancel"})
         self.heard = time.monotonic()
+
+    def ask_busy(self, msg):
+        """An app is using the disk and the worker can't have it: asks what to do.
+        The worker keeps trying meanwhile, and says busy_over if the app lets go."""
+        app = msg.get("app") or "Another app"
+        why = msg.get("why")
+        head = TEXT["busy_app_why" if why else "busy_app"].format(app=app, why=why)
+        self.end_question()
+        self.question = msg.get("id")
+        self.hide_stop()  # Cancel is in the question
+        self.say(head)
+        self.show_question(head, TEXT["busy"].format(app=app))
+
+    def answer_busy(self, choice):
+        """One of the question's buttons: "anyway", "retry" or "cancel"."""
+        if self.question is None or self.job_done:
+            return
+        self.channel.send({"type": "answer", "id": self.question, "choice": choice})
+        self.end_question()
+        if choice == "cancel":
+            self.stopping = True
+            self.say(TEXT["cancelling"])
+        else:
+            self.say(TEXT["getting_ready"])
+            self.show_stop()
+        self.heard = time.monotonic()
+
+    def end_question(self):
+        if self.question is not None:
+            self.question = None
+            self.hide_question()
+
+    def show_question(self, head, body):
+        c = self.c
+        pad = int(20 * self.scale)
+        box = self.question_box = tk.Toplevel(self.root, bg=c["bg"], padx=pad, pady=pad)
+        box.title(APP_NAME)
+        box.resizable(False, False)
+        box.transient(self.root)
+        for text, font, gap in ((head, self.f_bold, 0), (body, self.f_text, int(8 * self.scale))):
+            tk.Label(
+                box,
+                text=text,
+                font=font,
+                wraplength=self.wrap,
+                justify="left",
+                bg=c["bg"],
+                fg=c["text"],
+            ).pack(anchor="w", pady=(gap, 0))
+        row = tk.Frame(box, bg=c["bg"])
+        row.pack(anchor="e", pady=(int(16 * self.scale), 0))
+        for choice in ("anyway", "retry", "cancel"):
+            tk.Button(
+                row,
+                text=TEXT[choice],
+                command=partial(self.answer_busy, choice),
+                highlightbackground=c["bg"],
+            ).pack(side="left", padx=(int(8 * self.scale), 0))
+        box.protocol("WM_DELETE_WINDOW", lambda: self.answer_busy("cancel"))
+        box.bind("<Escape>", lambda e: self.answer_busy("cancel"))
+        self.root.bell()
+        box.lift()
+        box.focus_force()
+
+    def hide_question(self):
+        if self.question_box is not None:
+            self.question_box.destroy()
+            self.question_box = None
 
     def close_if_stuck(self):
         """While stopping to close: closes anyway if the worker has gone quiet."""

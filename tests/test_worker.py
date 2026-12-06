@@ -1,5 +1,6 @@
 import hashlib
 import os
+import queue
 import threading
 
 import pytest
@@ -14,6 +15,7 @@ from adi.worker import Job, finalize, orchestrate, time_left_words
 class FakeLink:
     def __init__(self):
         self.cancel = threading.Event()
+        self.answers: queue.Queue[dict] = queue.Queue()
         self.sent = []
 
     def send(self, msg):

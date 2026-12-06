@@ -1,0 +1,322 @@
+"""Getting the disk to ADI alone before it's read, without a false "busy" (audit Q5).
+
+ADI only reads, so taking a disk from something else can't harm the disk. What's at
+stake is anything another app was saving to it. As Ashley decided:
+
+- A disk that can't be written (a CD or DVD, a write-protected floppy or card) is read
+  where it is. A disc on a Mac is the exception: redumper needs it to itself there,
+  and taking a disc can't change it.
+- Otherwise ADI asks the system to let go of the disk, again and again, quietly, for
+  as long as that kind of disk can take (BUDGET). A Mac that's checking the disk is
+  waited for.
+- If something still holds the disk then, ADI looks at what:
+  - nobody, the system itself, or a read error: that isn't busy, so ADI takes it;
+  - only the system's helpers (Spotlight, Quick Look, file browsers, indexers): ADI
+    takes it without asking;
+  - a real app: ADI asks once, naming it (Image anyway, Try again or Cancel), and
+    keeps trying every 2 seconds while it waits.
+- "Busy" never stops ADI. How it got the disk goes in the receipt's "Disk access:"
+  line.
+
+Each system's part is a class with the same few methods (MacDisk below; the window
+never asks on Windows, which can't yet name what holds a disk). take_disk() is the
+part they share, and judge() sorts what holds a disk.
+"""
+
+import logging
+import os
+import plistlib
+import re
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+from adi.common import (
+    CARD,
+    FLOPPY,
+    IS_MAC,
+    JAZ,
+    SUPERDISK,
+    ZIP,
+    Cancelled,
+    disk_type,
+    run_quiet,
+)
+
+log = logging.getLogger(__name__)
+
+# How long each kind of disk gets to be let go of before ADI looks at what holds it.
+# Floppies and Zip disks spin up first, and a bad one can take a minute to give up.
+BUDGET = {FLOPPY: 60, SUPERDISK: 60, ZIP: 90, JAZ: 90, CARD: 30}
+DEFAULT_BUDGET = 30
+TRY_AT_LEAST = 15  # a Mac gives each app 10 s to agree to an unmount: slow isn't busy
+TRY_AT_MOST = 30  # so a Stop is heard within the window's patience (gui.QUIET_WHILE_STOPPING)
+ASK_RETRY = 2  # while the question is open, how often to try again
+
+# What a disk's holder is, by program name: the system's own helpers, which only
+# look, and are taken over without asking. Anything else is a real app.
+HELPERS = {
+    # macOS
+    "mds": "Spotlight",
+    "mds_stores": "Spotlight",
+    "mdworker": "Spotlight",
+    "mdworker_shared": "Spotlight",
+    "QuickLookUIService": "Quick Look",
+    "quicklookd": "Quick Look",
+    "QuickLookSatellite": "Quick Look",
+    "com.apple.quicklook.ThumbnailsAgent": "Quick Look",
+    "fseventsd": "macOS",
+    "revisionsd": "macOS",
+    "photolibraryd": "Photos (in the background)",
+    "photoanalysisd": "Photos (in the background)",
+    "mediaanalysisd": "Photos (in the background)",
+    "cloudphotod": "Photos (in the background)",
+}
+NOBODY = {"kernel_task", "launchd", "diskarbitrationd"}  # the system itself
+SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh"}
+
+
+@dataclass
+class Holder:
+    """Something that has the disk open."""
+
+    pid: int
+    program: str  # its path, or just its name
+    parent: str = ""  # its parent's program: for a shell, the terminal app it's in
+    writing: bool = False  # has a file on the disk open for writing, where that's known
+
+
+@dataclass
+class Judged:
+    kind: str  # "nobody", "helper" or "app"
+    name: str = ""  # what to call it
+    why: str = ""  # what it's doing, if that's known
+
+
+def app_name(program):
+    """What to call a program: its app's name if it's inside one, else its own name."""
+    parts = program.split("/")
+    for part in parts:
+        if part.endswith(".app"):
+            return part[: -len(".app")]
+    return parts[-1]
+
+
+def judge(holder):
+    """Whether what holds the disk is nobody, one of the system's helpers, or an app."""
+    base = os.path.basename(holder.program)
+    if holder.pid <= 0 or not base or base in NOBODY:
+        return Judged("nobody")
+    if base in HELPERS and not holder.writing:
+        return Judged("helper", HELPERS[base])
+    if base in SHELLS:
+        terminal = app_name(holder.parent) if ".app/" in holder.parent else ""
+        return Judged("app", terminal or "Terminal", "a window's current folder is on it")
+    return Judged("app", app_name(holder.program))
+
+
+@dataclass
+class Answer:
+    """What the system said, asked once to let go of the disk."""
+
+    free: bool = False
+    holders: list[Holder] = field(default_factory=list)
+    give_up: bool = False  # asking again won't help
+
+
+@dataclass
+class Access:
+    """How ADI got the disk, and what to put back afterwards."""
+
+    words: str  # for the receipt's "Disk access:" line
+    disk: Any = None  # the system's part, for finish()
+
+    def finish(self, ejected):
+        """Puts back what ADI changed, once it's done with the disk."""
+        try:
+            if self.disk is not None:
+                self.disk.finish(ejected)
+        except Exception:  # the image is made: nothing here may spoil it
+            log.exception("couldn't put the disk back as it was")
+
+
+def budget_for(target):
+    return BUDGET.get(disk_type(target.kind, target.size, target.model), DEFAULT_BUDGET)
+
+
+def seconds(s):
+    return f"{round(s)} s" if s < 90 else f"{round(s / 60)} min"
+
+
+def names(judged):
+    found = list(dict.fromkeys(j.name for j in judged if j.name))
+    return " and ".join(found)
+
+
+def take_disk(job, disk, budget, clock=time.monotonic, sleep=time.sleep):
+    """Gets the disk to ADI as Ashley decided (see the top of this file), and returns
+    an Access. `disk` is the system's part; `job` gives the status line, Stop and the
+    question."""
+    if disk.read_only():
+        return Access(disk.as_is(), disk)
+    began = clock()
+    tries = 0
+    while True:
+        job.check_cancel()
+        if disk.checking():  # it won't let go until the check is done: wait it out
+            job.send_status(disk.checking_words)
+            budget += disk.retry_after_check
+            sleep(disk.retry_after_check)
+            continue
+        waited = clock() - began
+        answer = disk.let_go(max(TRY_AT_LEAST, min(TRY_AT_MOST, budget - waited)))
+        tries += 1
+        log.info("try %d to get the disk: %s", tries, answer)
+        if answer.free:
+            return Access(disk.let_go_words(clock() - began), disk)
+        if answer.give_up or clock() - began >= budget:
+            break
+        job.send_status(f"Waiting for {disk.system} to let go of the disk…")
+        sleep(disk.retry)
+    holders = answer.holders or disk.holders()
+    judged = [judge(h) for h in holders]
+    log.info("after %s the disk is still held by %s: %s", seconds(clock() - began), holders, judged)
+    apps = [j for j in judged if j.kind == "app"]
+    if apps and disk.can_ask:
+        return ask(job, disk, apps[0], judged, began, clock)
+    return Access(disk.take(judged, clock() - began), disk)
+
+
+def ask(job, disk, app, judged, began, clock):
+    """Asks once about the app holding the disk, trying again while the question is
+    open, and does what the person chose."""
+    while True:
+        choice = job.ask_busy(app.name, app.why, lambda: disk.let_go(TRY_AT_LEAST).free)
+        log.info("asked about %s: %s", app.name, choice)
+        if choice == "free":
+            return Access(disk.let_go_words(clock() - began), disk)
+        if choice == "cancel":
+            raise Cancelled()
+        if choice == "anyway":
+            return Access(disk.take(judged, clock() - began, chosen=True), disk)
+        answer = disk.let_go(TRY_AT_LEAST)  # "retry"
+        if answer.free:
+            return Access(disk.let_go_words(clock() - began), disk)
+        judged = [judge(h) for h in answer.holders or disk.holders()] or judged
+        apps = [j for j in judged if j.kind == "app"]
+        if not apps:  # only the system's helpers now
+            return Access(disk.take(judged, clock() - began), disk)
+        app = apps[0]
+
+
+# ---------------------------------------------------------------- Mac
+
+
+def mac_answer(code, output):
+    """What `diskutil unmountDisk` said, as an Answer.
+
+    It says "dissented by PID n (path)" and "Dissenter parent PPID n (path)" when
+    something holds a volume; exit 1 with "already unmounted" isn't a failure; and
+    giving up after a minute (or our timeout) isn't busy, only slow.
+    """
+    if code == 0 or "already unmounted" in output:
+        return Answer(free=True)
+    who = re.search(r"(?<!P)PID (\d+)(?: \(([^)]*)\))?", output)
+    parent = re.search(r"PPID \d+ \(([^)]*)\)", output)
+    if not who:
+        return Answer()
+    return Answer(holders=[Holder(int(who[1]), who[2] or "", parent[1] if parent else "")])
+
+
+class MacDisk:
+    """A Mac's part: diskutil, and the disk's own `diskN` name."""
+
+    system = "your Mac"
+    checking_words = "macOS is checking the disk…"
+    retry = 1.0
+    retry_after_check = 2.0
+    can_ask = True
+
+    def __init__(self, target):
+        self.id = target.id
+        self.virtual = target.extra.get("virtual")  # a disk image, for testing
+        self.unmounted = False
+
+    def read_only(self):
+        """A write-protected disk. (A CD is handled by take_mac_disc.)"""
+        code, out = run_quiet(["diskutil", "info", "-plist", self.id], timeout=30)
+        try:
+            return code == 0 and plistlib.loads(out.encode()).get("WritableMedia") is False
+        except (plistlib.InvalidFileException, ValueError):
+            return False
+
+    def as_is(self):
+        return "read while mounted read-only (the disk can't be written)"
+
+    def checking(self):
+        """Whether macOS is checking or repairing the disk (fsck), which an unmount
+        waits behind. This happens to a FAT disk taken out without ejecting it."""
+        code, out = run_quiet(["ps", "-axo", "command="], timeout=10)
+        disk = re.compile(rf"/dev/r?{re.escape(self.id)}(s\d+)?\b")
+        return code == 0 and any("fsck" in line and disk.search(line) for line in out.splitlines())
+
+    def let_go(self, timeout):
+        code, out = run_quiet(["diskutil", "unmountDisk", self.id], timeout=timeout)
+        log.info("diskutil unmountDisk %s: %s %s", self.id, code, out.strip())
+        answer = mac_answer(code, out)
+        for h in answer.holders:
+            if h.pid > 0 and not h.program:  # an app that said no its own way
+                h.program = run_quiet(["ps", "-o", "comm=", "-p", str(h.pid)])[1].strip()
+        self.unmounted = self.unmounted or answer.free
+        return answer
+
+    def let_go_words(self, took):
+        return "let go normally" if took < 5 else f"let go after {seconds(took)}"
+
+    def holders(self):
+        return []  # diskutil names the one that said no, if any
+
+    def force(self):
+        code, out = run_quiet(["diskutil", "unmountDisk", "force", self.id], timeout=60)
+        log.info("diskutil unmountDisk force %s: %s %s", self.id, code, out.strip())
+        self.unmounted = self.unmounted or code == 0
+        return code == 0
+
+    def take(self, judged, took, chosen=False):
+        if not self.force():
+            return "macOS wouldn't let go, so it was read while in use"
+        who = names(judged)
+        if chosen:
+            return f"taken from {who} after {seconds(took)}, when you chose Image anyway"
+        if who:
+            return f"taken from {who} after {seconds(took)}"
+        return "macOS wouldn't let go, possibly because of read errors; read anyway"
+
+    def finish(self, ejected):
+        if self.unmounted and not ejected and not self.virtual:  # show it in Finder again
+            run_quiet(["diskutil", "mountDisk", self.id])
+
+
+def take_mac_disc(target):
+    """A CD or DVD on a Mac: redumper needs it to itself, and taking a disc can't
+    change it, so it's let go of, or taken, with no waiting and no question."""
+    disk = MacDisk(target)
+    answer = disk.let_go(TRY_AT_LEAST)
+    if answer.free:
+        return Access("let go normally", disk)
+    who = names([judge(h) for h in answer.holders])
+    if disk.force():
+        return Access(f"taken{' from ' + who if who else ''} (a disc can't be changed)", disk)
+    return Access("macOS wouldn't let go, so it was read while in use", disk)
+
+
+def get(target, job):
+    """Gets the disk to ADI on this system (see the top of this file): an Access, or
+    None where there's nothing to do."""
+    if target.kind == "flux":  # a Greaseweazle reads the drive, not a disk the system knows
+        return None
+    if IS_MAC:
+        if target.kind == "optical":
+            return take_mac_disc(target)
+        return take_disk(job, MacDisk(target), budget_for(target))
+    return None

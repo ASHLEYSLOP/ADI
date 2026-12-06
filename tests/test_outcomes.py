@@ -451,6 +451,19 @@ def test_space_needed(tmp_path):
     assert needed_space(Target(kind="optical", id="x", name="x", size=700_000_000)) == 1_659_999_999
 
 
+class Got:
+    """How a stand-in got the disk: puts it back (remounts it) if it isn't ejected."""
+
+    words = "let go normally"
+
+    def __init__(self, target, remounted):
+        self.target, self.remounted = target, remounted
+
+    def finish(self, ejected):
+        if not ejected:
+            self.remounted.append(self.target)
+
+
 @pytest.fixture
 def worker_env(tmp_path, monkeypatch):
     """run_job with the disk handling stubbed out.
@@ -459,10 +472,9 @@ def worker_env(tmp_path, monkeypatch):
     work = tmp_path / "ADI-work"
     ejected: list[Target] = []
     remounted: list[Target] = []
-    monkeypatch.setattr(worker.devices, "remount", remounted.append)
     monkeypatch.setattr(worker, "make_work_dir", lambda parent: (work.mkdir(), str(work))[1])
     monkeypatch.setattr(worker.devices, "revalidate", lambda target, allow_virtual: target)
-    monkeypatch.setattr(worker.devices, "prepare", lambda target: None)
+    monkeypatch.setattr(worker.devices, "prepare", lambda target, job: Got(target, remounted))
     monkeypatch.setattr(worker.devices, "eject", ejected.append)
     return work, ejected, remounted
 
@@ -557,6 +569,7 @@ def test_stopping_keeps_what_was_read_in_a_cancelled_folder(worker_env, monkeypa
     receipt = receipt_of(work, result)
     assert "Result:        CANCELLED." in receipt and "About 512 bytes" in receipt
     assert "  2. second: stopped before it read anything" in receipt
+    assert "Disk access:   let go normally" in receipt
     assert ejected == [] and remounted == [ZIP]  # left in the drive, to try again
 
 

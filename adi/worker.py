@@ -12,6 +12,7 @@ import datetime
 import json
 import logging
 import os
+import queue
 import re
 import shutil
 import socket
@@ -20,7 +21,7 @@ import threading
 import time
 import traceback
 
-from adi import devices, disc, logs
+from adi import access, devices, disc, logs
 from adi.common import (
     APP_NAME,
     IS_WIN,
@@ -49,6 +50,7 @@ class Link:
     def __init__(self, port, token):
         self.lock = threading.Lock()
         self.cancel = threading.Event()
+        self.answers: queue.Queue[dict] = queue.Queue()  # to a question (Job.ask_busy)
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=15)
         self.sock.settimeout(None)
         self.send({"type": "hello", "token": token, "pid": os.getpid()})
@@ -57,8 +59,11 @@ class Link:
     def _listen(self):
         try:
             for line in self.sock.makefile("r", encoding="utf-8"):
-                if json.loads(line).get("type") == "cancel":
+                msg = json.loads(line)
+                if msg.get("type") == "cancel":
                     self.cancel.set()
+                elif msg.get("type") == "answer":
+                    self.answers.put(msg)
         except (OSError, ValueError):
             pass
         self.cancel.set()  # the window went away
@@ -111,6 +116,8 @@ class Job:
         # For the time left: which attempt, when and how far along it began, how far now.
         self._pace: tuple[int | None, float, float, float] = (None, 0.0, 0.0, 0.0)
         self._system_layout: disc.Layout | None | bool = False  # False: not asked yet
+        self.access = ""  # how ADI got the disk to itself, for the receipt
+        self._questions = 0
 
     def beyond_data_track(self):
         """What a CD has beyond its data track, in words, or "" if nothing or unknown.
@@ -132,6 +139,26 @@ class Job:
 
     def cancelled(self):
         return self.link.cancel.is_set()
+
+    def ask_busy(self, app, why, free_now):
+        """Asks the person what to do about `app` using the disk: returns "anyway",
+        "retry" or "cancel", or "free" if `free_now()`, tried every ASK_RETRY seconds
+        while the question is open, says the disk has been let go of (the window then
+        takes the question away)."""
+        self._questions += 1
+        asked = self._questions
+        self.link.send({"type": "busy", "id": asked, "app": app, "why": why})
+        while True:
+            try:
+                answer = self.link.answers.get(timeout=access.ASK_RETRY)
+            except queue.Empty:
+                self.check_cancel()
+                if free_now():
+                    self.link.send({"type": "busy_over", "id": asked})
+                    return "free"
+                continue
+            if answer.get("id") == asked and answer.get("choice") in ("anyway", "retry", "cancel"):
+                return answer["choice"]
 
     def check_cancel(self):
         if self.cancelled():
@@ -327,6 +354,7 @@ def finalize(job, best, attempts, started, stopped=None, error=None):
         "error": f"{type(error).__name__}: {error}" if error else "",
         "missing": missing(best),
         "decoded": best.decoded if best else None,
+        "access": job.access,
     }
     write_receipt(
         final, info, on_progress=lambda f: job.send_status(f"Finishing up… {int(f * 100)}%", f)
@@ -436,7 +464,8 @@ def run_job(target, link, args):
     # Inside _logs, so a problem report includes it (finalize copies that folder).
     log_file = logs.start(os.path.join(work, "_logs", "ADI worker.log"))
     log.info("imaging %s", target)
-    prepared = ejected = False
+    got = None
+    ejected = False
     try:
         need = needed_space(target)
         if need and shutil.disk_usage(work).free < need:
@@ -444,8 +473,8 @@ def run_job(target, link, args):
         base = safe_name(target.label, default_base(target))
         job = Job(target, link, work, base, args.dev_fail.split(",") if args.dev_fail else ())
         job.send_status("Getting the disk ready…")
-        devices.prepare(target)
-        prepared = True
+        got = devices.prepare(target, job)
+        job.access = got.words if got else ""
         methods = chain_for(target)
         if not methods:
             raise UserError("no_method", target.kind)
@@ -492,8 +521,8 @@ def run_job(target, link, args):
         shutil.rmtree(work, ignore_errors=True)
         raise
     finally:
-        if prepared and not ejected:
-            devices.remount(target)
+        if got:
+            got.finish(ejected)
 
 
 def worker_main(argv):

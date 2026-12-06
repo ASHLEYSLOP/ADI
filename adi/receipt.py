@@ -64,7 +64,8 @@ def write_receipt(folder, info, on_progress=None):
     """`info` keys: target, status, method, description, bad_bytes, started, finished,
     os, attempts (list of (title, status, note, how it ended: "", "stopped" or
     "skipped")), problem (bool), missing (what the image lacks, in words, or ""),
-    decoded (for a flux image, what adi.floppy.check found, or None),
+    decoded (for a flux image, what adi.floppy.check found, or None), access (how
+    ADI got the disk to itself, in words, or ""),
     and if ADI was stopped, stopped (a STOPPED key) and error (for "error")."""
     files = list_files(folder)
     total = sum(os.path.getsize(full) for _, full in files) or 1
@@ -92,6 +93,8 @@ def write_receipt(folder, info, on_progress=None):
     if t.size:
         lines.append(f"Size:          {t.size:,} bytes ({human_size(t.size)})")
     lines.append(f"Drive:         {t.model or 'unknown model'} ({t.id})")
+    if info.get("access"):
+        lines += field("Disk access:", info["access"])
     lines.append(f"Computer:      {info['os']}")
     lines.append(f"Started:       {info['started']:%Y-%m-%d %H:%M:%S}")
     lines.append(f"Finished:      {info['finished']:%Y-%m-%d %H:%M:%S}")

@@ -57,6 +57,7 @@ class Window(gui.App):
         self.job_gen, self.job_done = 1, False
         self.placing = self.closing = self.quit = False
         self.stopping = self.stop_shown = False
+        self.question, self.asked = None, None  # the open question, and its words
         self.forty, self.forty_shown = cast(tk.BooleanVar, Ticked()), False
         self.heard = time.monotonic()
         self.channel = cast(gui.Channel, SimpleNamespace(send=self.sent.append))
@@ -88,6 +89,12 @@ class Window(gui.App):
 
     def hide_stop(self):
         self.stop_shown = False
+
+    def show_question(self, head, body):
+        self.asked = (head, body)
+
+    def hide_question(self):
+        self.asked = None
 
     def _quit(self):
         self.quit = True
@@ -448,3 +455,64 @@ def test_the_40_track_box_goes_to_the_worker_for_a_greaseweazle(monkeypatch, tic
     window.start(target)
     sent = Target.decode(launched[0][launched[0].index("--target") + 1])
     assert sent.extra.get("forty_track", False) is forty
+
+
+# ---------------------------------------------------------------- an app using the disk
+
+BUSY = {
+    "type": "busy",
+    "gen": 1,
+    "id": 1,
+    "app": "Terminal",
+    "why": "a window's current folder is on it",
+}
+
+
+def test_the_question_names_the_app_using_the_disk():
+    w = Window()
+    w.stop_shown = True
+    w.handle(BUSY)
+    assert w.asked == (
+        "Terminal is using this disk (a window's current folder is on it).",
+        "I only read the disk, so taking over won't change it. Anything Terminal was "
+        "saving to the disk could be lost.",
+    )
+    assert w.said[-1] == w.asked[0] and not w.stop_shown  # Cancel is in the question
+
+
+@pytest.mark.parametrize("choice", ["anyway", "retry"])
+def test_an_answer_goes_to_the_worker(choice):
+    w = Window()
+    w.handle(BUSY)
+    w.answer_busy(choice)
+    assert w.sent == [{"type": "answer", "id": 1, "choice": choice}]
+    assert w.asked is None and w.stop_shown and w.said[-1] == "Getting the disk ready…"
+
+
+def test_cancel_stops_the_job():
+    w = Window()
+    w.handle(BUSY)
+    w.answer_busy("cancel")
+    assert w.sent == [{"type": "answer", "id": 1, "choice": "cancel"}]
+    assert w.stopping and w.said[-1] == "Stopping…" and not w.stop_shown
+
+
+def test_the_question_goes_away_when_the_app_lets_go():
+    w = Window()
+    w.handle(BUSY)
+    w.handle({"type": "busy_over", "gen": 1, "id": 2})  # not this question
+    assert w.asked
+    w.handle({"type": "busy_over", "gen": 1, "id": 1})
+    assert w.asked is None and w.said[-1] == "Getting the disk ready…"
+    w.answer_busy("anyway")  # clicked just too late
+    assert w.sent == []
+
+
+def test_stop_takes_the_question_away():
+    w = Window()
+    w.busy = True
+    w.handle(BUSY)
+    w.on_stop()
+    assert w.asked is None and w.sent == [{"type": "cancel"}]
+    w.handle(BUSY)  # asked again just before the worker heard
+    assert w.asked is None

@@ -10,6 +10,7 @@ import plistlib
 import subprocess
 from dataclasses import dataclass, field
 
+from adi import access
 from adi.common import (
     FLOPPY,
     IS_LINUX,
@@ -161,12 +162,6 @@ def _scan_mac(result, allow_virtual):
             result.empty_drives.append(EMPTY_CD)
 
 
-def _prepare_mac(target):
-    code, _ = run_quiet(["diskutil", "unmountDisk", target.id])
-    if code != 0:
-        run_quiet(["diskutil", "unmountDisk", "force", target.id])
-
-
 # ---------------------------------------------------------------- Windows
 
 
@@ -306,25 +301,14 @@ def _prepare_linux(target):
 # ---------------------------------------------------------------- shared
 
 
-def prepare(target):
-    """Unmounts the disk so nothing else touches it while we read it."""
-    if target.kind == "flux":
-        return
-    if IS_MAC:
-        _prepare_mac(target)
-    elif IS_LINUX:
+def prepare(target, job):
+    """Gets the disk to ADI alone, so nothing else changes it while it's read, and
+    returns how (an access.Access, whose finish() puts things back afterwards), or
+    None if there was nothing to do. See adi/access.py."""
+    if IS_LINUX and target.kind != "flux":
         _prepare_linux(target)
-
-
-def remount(target):
-    """Mounts the disk again after prepare(), when it isn't being ejected (after a
-    failure or a stop), so it shows up in Finder again instead of only after replugging.
-
-    Linux isn't covered: prepare() unmounted it as root, and mounting it back for the
-    signed-in person is the desktop's job, which it does when the disk is next plugged in.
-    """
-    if IS_MAC and target.kind != "flux" and not target.extra.get("virtual"):
-        run_quiet(["diskutil", "mountDisk", target.id])
+        return None
+    return access.get(target, job)
 
 
 def eject(target):

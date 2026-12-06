@@ -1,0 +1,327 @@
+"""Getting the disk to ADI alone (adi/access.py), with the systems' answers replayed.
+
+The Mac answers are what diskutil said for a FAT disk image on macOS 27, with a
+process whose current folder was on it (2026-12-05). Where a test needs a holder that
+couldn't be made there (Terminal, Spotlight), it's the same format with that path.
+"""
+
+import threading
+
+import pytest
+
+from adi import access
+from adi.access import Holder, Judged, MacDisk, judge, mac_answer, take_disk
+from adi.common import Cancelled, Target
+from adi.worker import Job
+from tests.test_worker import FakeLink
+
+# diskutil unmountDisk disk7, with a process whose current folder was on the disk
+DISSENTED = (
+    "Unmount of disk7 failed: at least one volume could not be unmounted\n"
+    "Unmount was dissented by PID 75172 (/bin/sleep)\n"
+    "Dissenter parent PPID 75171 (/bin/bash)\n"
+)
+# diskutil unmount disk7s1, the same
+VOLUME_DISSENTED = (
+    "Volume ADITEST on disk7s1 failed to unmount: dissented by PID 75172 (/bin/sleep)\n"
+    "Dissenter parent PPID 75171 (/bin/bash)\n"
+)
+FORCED = "Forced unmount of all volumes on disk7 was successful\n"
+UNMOUNTED = "Unmount of all volumes on disk7 was successful\n"  # also when none were mounted
+ALREADY = "disk7s1 was already unmounted\n"  # diskutil unmount: exit 1
+TIMED_OUT = "Command '['diskutil', 'unmountDisk', 'disk7']' timed out after 15 seconds"
+TERMINAL = (
+    "Unmount of disk7 failed: at least one volume could not be unmounted\n"
+    "Unmount was dissented by PID 812 (/bin/zsh)\n"
+    "Dissenter parent PPID 640 (/System/Applications/Utilities/Terminal.app/Contents/MacOS/"
+    "Terminal)\n"
+)
+SPOTLIGHT = (
+    "Unmount of disk7 failed: at least one volume could not be unmounted\n"
+    "Unmount was dissented by PID 301 (/System/Library/Frameworks/CoreServices.framework/"
+    "Frameworks/Metadata.framework/Versions/A/Support/mds_stores)\n"
+    "Dissenter parent PPID 1 (/sbin/launchd)\n"
+)
+LIGHTROOM = (
+    "Unmount of disk7 failed: at least one volume could not be unmounted\n"
+    "Unmount was dissented by PID 900 (/Applications/Adobe Lightroom Classic/Adobe "
+    "Lightroom Classic.app/Contents/MacOS/Adobe Lightroom Classic)\n"
+)
+KERNEL = "Unmount of disk7 failed: at least one volume could not be unmounted\n"
+
+
+def test_diskutils_answers():
+    assert mac_answer(1, DISSENTED).holders == [Holder(75172, "/bin/sleep", "/bin/bash")]
+    assert mac_answer(1, VOLUME_DISSENTED).holders == [Holder(75172, "/bin/sleep", "/bin/bash")]
+    assert mac_answer(0, FORCED).free and mac_answer(0, UNMOUNTED).free
+    assert mac_answer(1, ALREADY).free  # never busy
+    for slow_or_unnamed in (mac_answer(-1, TIMED_OUT), mac_answer(1, KERNEL)):
+        assert not slow_or_unnamed.free and not slow_or_unnamed.holders
+
+
+def test_an_app_that_says_no_its_own_way_is_named_by_its_pid():
+    answer = mac_answer(1, "Unmount of disk7 failed: 'A backup is running' (PID 4242)\n")
+    assert answer.holders == [Holder(4242, "", "")]
+
+
+@pytest.mark.parametrize(
+    "output, judged",
+    [
+        (TERMINAL, Judged("app", "Terminal", "a window's current folder is on it")),
+        (DISSENTED, Judged("app", "sleep")),
+        (SPOTLIGHT, Judged("helper", "Spotlight")),
+        (LIGHTROOM, Judged("app", "Adobe Lightroom Classic")),
+    ],
+)
+def test_what_holds_the_disk(output, judged):
+    assert judge(mac_answer(1, output).holders[0]) == judged
+
+
+def test_nobody_holds_it_when_its_the_system_or_no_one_is_named():
+    assert judge(Holder(0, "kernel_task")).kind == "nobody"
+    assert judge(Holder(57, "/usr/libexec/diskarbitrationd")).kind == "nobody"
+    assert judge(Holder(57, "")).kind == "nobody"
+
+
+def test_a_helper_that_writes_is_an_app():
+    assert judge(Holder(301, "mds_stores", writing=True)).kind == "app"
+
+
+def test_a_shell_outside_an_app_is_in_a_terminal():
+    assert judge(Holder(5, "/usr/bin/bash", "/usr/libexec/gnome-terminal-server")).name == (
+        "Terminal"
+    )
+
+
+# ---------------------------------------------------------------- the Mac, replayed
+
+
+class Mac:
+    """Replays diskutil's answers to MacDisk, one per unmount, the last one forever."""
+
+    def __init__(self, monkeypatch, answers, force=(0, FORCED), checking=(), writable=True):
+        self.answers, self.force, self.checking = list(answers), force, list(checking)
+        self.ran: list[list[str]] = []
+        self.writable = writable
+        monkeypatch.setattr(access, "run_quiet", self.run)
+
+    def run(self, cmd, timeout=60):
+        self.ran.append(cmd)
+        if cmd[:2] == ["diskutil", "info"]:
+            return 0, PLIST.format("true" if self.writable else "false")
+        if cmd[:2] == ["ps", "-axo"]:
+            busy = self.checking.pop(0) if self.checking else False
+            return 0, "/sbin/fsck_msdos -y /dev/rdisk7s1\n" if busy else "/sbin/launchd\n"
+        if cmd[:3] == ["diskutil", "unmountDisk", "force"]:
+            return self.force
+        if cmd[:2] == ["diskutil", "unmountDisk"]:
+            return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if cmd[:2] == ["ps", "-o"]:
+            return 0, "/Applications/Backup.app/Contents/MacOS/Backup\n"
+        return 0, ""
+
+    def unmounts(self):
+        return [c for c in self.ran if c[:2] == ["diskutil", "unmountDisk"]]
+
+
+PLIST = (
+    '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>'
+    "<key>WritableMedia</key><{}/></dict></plist>"
+)
+
+
+class Clock:
+    """Time that passes only when ADI sleeps, or when an unmount takes a while."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+class Asker(Job):
+    """A job whose questions are answered from a list; "wait" lets ADI try again."""
+
+    def __init__(self, choices=()):
+        self.link, self.choices, self.asked = FakeLink(), list(choices), []
+        self._last = (None, 0.0)
+
+    def ask_busy(self, app, why, free_now):
+        self.asked.append((app, why))
+        while self.choices:
+            choice = self.choices.pop(0)
+            if choice != "wait":
+                return choice
+            if free_now():
+                return "free"
+        raise AssertionError("asked more than expected")
+
+    def statuses(self):
+        return [m["text"] for m in self.link.sent if m["type"] == "status"]
+
+
+FLOPPY = Target(kind="removable", id="disk7", name="Floppy disk", size=1_474_560)
+WHOLE_WAIT = 61  # tries in a floppy's 60 s, one a second
+CARD = Target(kind="removable", id="disk7", name="Memory card", size=8_000_000_000)
+
+
+def take(job, disk, target=FLOPPY):
+    clock = Clock()
+    return take_disk(job, disk, access.budget_for(target), clock, clock.sleep), clock
+
+
+def test_a_disk_let_go_at_once(monkeypatch):
+    mac = Mac(monkeypatch, [(0, UNMOUNTED)])
+    got, _ = take(Asker(), MacDisk(FLOPPY))
+    assert got.words == "let go normally" and len(mac.unmounts()) == 1
+
+
+def test_a_disk_let_go_after_a_quiet_wait(monkeypatch):
+    mac = Mac(monkeypatch, [(1, SPOTLIGHT)] * 12 + [(0, UNMOUNTED)])
+    job = Asker()
+    got, _ = take(job, MacDisk(FLOPPY))
+    assert got.words == "let go after 12 s" and job.asked == []
+    assert job.statuses() == ["Waiting for your Mac to let go of the disk…"]
+    assert ["diskutil", "unmountDisk", "force", "disk7"] not in mac.ran
+
+
+def test_the_systems_helpers_are_taken_over_without_asking(monkeypatch):
+    mac = Mac(monkeypatch, [(1, SPOTLIGHT)])
+    job = Asker()
+    got, clock = take(job, MacDisk(CARD), CARD)
+    assert got.words == "taken from Spotlight after 30 s" and job.asked == []
+    assert clock.now == 30 and mac.unmounts()[-1] == ["diskutil", "unmountDisk", "force", "disk7"]
+
+
+@pytest.mark.parametrize("answer", [(-1, TIMED_OUT), (1, KERNEL)])
+def test_no_one_named_isnt_busy_but_maybe_read_errors(monkeypatch, answer):
+    Mac(monkeypatch, [answer])
+    job = Asker()
+    got, clock = take(job, MacDisk(FLOPPY))
+    assert got.words == "macOS wouldn't let go, possibly because of read errors; read anyway"
+    assert job.asked == [] and clock.now == 60
+
+
+def test_if_even_forcing_fails_its_read_anyway(monkeypatch):
+    Mac(monkeypatch, [(1, KERNEL)], force=(1, "Forced unmount of disk7 failed\n"))
+    got, _ = take(Asker(), MacDisk(FLOPPY))
+    assert got.words == "macOS wouldn't let go, so it was read while in use"
+
+
+def test_an_app_is_asked_about_once_and_image_anyway_takes_it(monkeypatch):
+    mac = Mac(monkeypatch, [(1, TERMINAL)])
+    job = Asker(["anyway"])
+    got, _ = take(job, MacDisk(FLOPPY))
+    assert job.asked == [("Terminal", "a window's current folder is on it")]
+    assert got.words == "taken from Terminal after 60 s, when you chose Image anyway"
+    assert mac.unmounts()[-1] == ["diskutil", "unmountDisk", "force", "disk7"]
+
+
+def test_an_app_that_lets_go_while_asked_closes_the_question(monkeypatch):
+    Mac(monkeypatch, [(1, TERMINAL)] * WHOLE_WAIT + [(0, UNMOUNTED)])
+    job = Asker(["wait", "wait"])
+    got, _ = take(job, MacDisk(FLOPPY))
+    assert got.words.startswith("let go after") and len(job.asked) == 1
+
+
+def test_try_again_asks_again_if_its_still_held(monkeypatch):
+    Mac(monkeypatch, [(1, TERMINAL)] * WHOLE_WAIT + [(1, LIGHTROOM)])
+    job = Asker(["retry", "anyway"])
+    got, _ = take(job, MacDisk(FLOPPY))
+    assert [app for app, _ in job.asked] == ["Terminal", "Adobe Lightroom Classic"]
+    assert "Image anyway" in got.words
+
+
+def test_try_again_takes_it_from_helpers_without_asking_again(monkeypatch):
+    Mac(monkeypatch, [(1, TERMINAL)] * WHOLE_WAIT + [(1, SPOTLIGHT)])
+    job = Asker(["retry"])
+    got, _ = take(job, MacDisk(FLOPPY))
+    assert len(job.asked) == 1 and got.words.startswith("taken from Spotlight")
+
+
+def test_cancel_stops_before_reading(monkeypatch):
+    Mac(monkeypatch, [(1, TERMINAL)])
+    with pytest.raises(Cancelled):
+        take(Asker(["cancel"]), MacDisk(FLOPPY))
+
+
+def test_an_app_that_says_no_its_own_way_is_named(monkeypatch):
+    Mac(monkeypatch, [(1, "Unmount of disk7 failed: 'A backup is running' (PID 4242)\n")])
+    job = Asker(["anyway"])
+    take(job, MacDisk(FLOPPY))
+    assert job.asked == [("Backup", "")]
+
+
+def test_a_disk_being_checked_is_waited_for(monkeypatch):
+    # macOS checks a FAT disk taken out without ejecting; the unmount waits behind it.
+    Mac(monkeypatch, [(1, KERNEL)] * 3 + [(0, UNMOUNTED)], checking=[True] * 50)
+    job = Asker()
+    got, clock = take(job, MacDisk(FLOPPY))
+    assert clock.now >= 100 and got.words.startswith("let go after")
+    assert "macOS is checking the disk…" in job.statuses()
+
+
+def test_a_write_protected_disk_is_read_where_it_is(monkeypatch):
+    mac = Mac(monkeypatch, [(0, UNMOUNTED)], writable=False)
+    got, _ = take(Asker(), MacDisk(FLOPPY))
+    assert got.words == "read while mounted read-only (the disk can't be written)"
+    assert mac.unmounts() == []
+    got.finish(ejected=False)
+    assert ["diskutil", "mountDisk", "disk7"] not in mac.ran  # it was never unmounted
+
+
+def test_stop_is_heard_while_waiting(monkeypatch):
+    Mac(monkeypatch, [(1, SPOTLIGHT)])
+    job = Asker()
+    job.link.cancel.set()
+    with pytest.raises(Cancelled):
+        take(job, MacDisk(FLOPPY))
+
+
+@pytest.mark.parametrize("ejected, remounted", [(False, True), (True, False)])
+def test_a_disk_adi_let_go_of_is_mounted_again_if_its_still_in(monkeypatch, ejected, remounted):
+    mac = Mac(monkeypatch, [(0, UNMOUNTED)])
+    got, _ = take(Asker(), MacDisk(FLOPPY))
+    got.finish(ejected)
+    assert (["diskutil", "mountDisk", "disk7"] in mac.ran) == remounted
+
+
+def test_a_disc_is_taken_at_once(monkeypatch):
+    mac = Mac(monkeypatch, [(1, SPOTLIGHT)])
+    got = access.take_mac_disc(Target(kind="optical", id="disk7", name="CD"))
+    assert got.words == "taken from Spotlight (a disc can't be changed)"
+    assert len(mac.unmounts()) == 2
+
+
+# ---------------------------------------------------------------- asking the window
+
+
+def test_the_question_is_sent_and_its_answer_returned(tmp_path):
+    link = FakeLink()
+    job = Job(FLOPPY, link, str(tmp_path), "GAME")
+    threading.Timer(0.1, link.answers.put, [{"type": "answer", "id": 1, "choice": "retry"}]).start()
+    assert job.ask_busy("Terminal", "why", lambda: False) == "retry"
+    assert link.sent[-1] == {"type": "busy", "id": 1, "app": "Terminal", "why": "why"}
+
+
+def test_an_answer_to_an_old_question_is_ignored(tmp_path, monkeypatch):
+    monkeypatch.setattr(access, "ASK_RETRY", 0.05)
+    link = FakeLink()
+    link.answers.put({"type": "answer", "id": 7, "choice": "anyway"})
+    job = Job(FLOPPY, link, str(tmp_path), "GAME")
+    frees = iter([False, True])
+    assert job.ask_busy("Terminal", "", lambda: next(frees)) == "free"
+    assert link.sent[-1] == {"type": "busy_over", "id": 1}
+
+
+def test_stop_is_heard_while_asking(tmp_path, monkeypatch):
+    monkeypatch.setattr(access, "ASK_RETRY", 0.05)
+    link = FakeLink()
+    link.cancel.set()
+    job = Job(FLOPPY, link, str(tmp_path), "GAME")
+    with pytest.raises(Cancelled):
+        job.ask_busy("Terminal", "", lambda: False)
