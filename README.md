@@ -63,7 +63,8 @@ A normal USB floppy drive can only read PC disks (DOS/Windows, 720 KB and 1.44 M
 Apple II, Amiga, Commodore 64, Atari and copy-protected disks need a Greaseweazle, a small board
 (about $30) that connects an old floppy drive to USB and reads the disk's magnetic signal directly.
 If a Greaseweazle is plugged in, ADI uses it automatically. It tries drive A, then B, 0 and 1, so the
-usual cable setups all work.
+usual cable setups all work. If two drives both have disks in them, ADI reads the first one it finds
+in that order without asking, so take out the disk you don't want read.
 
 ## How it reads disks
 ADI tries the best method first and quietly falls back to the next if one fails. If one method only
