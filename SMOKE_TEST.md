@@ -122,7 +122,8 @@ The "40-track 5¼-inch disk" box makes the drive step twice per track, reading
 cylinders 0-39 of a 40-track disk in an 80-track (1.2 MB) drive.
 
 - [ ] With a Greaseweazle plugged in, the box should be under the button, unticked.
-      Unplug it and click Make Image: the box should go.
+      Unplug it: the box should go within a few seconds. Plug it back in with ADI
+      open: the box should come back within a few seconds, before you click.
 - [ ] Read a 360 KB PC disk in a 1.2 MB drive with the box ticked. The receipt's Image
       line should say "cylinders 0-39 of a 40-track disk", and Decoded should say
       "All 720 sectors, reading it as a 360 KB PC-style disk". A 1.2 MB drive spins at

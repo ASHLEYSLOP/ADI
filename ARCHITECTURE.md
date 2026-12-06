@@ -179,8 +179,8 @@ ends, does the same, so gw isn't left reading on its own.
 
 The "40-track 5¼-inch disk" box adds `step=2` to the tracks gw reads, for a 40-track
 disk in an 80-track drive, and reads only cylinders 0-39. The window shows it only
-while a Greaseweazle is plugged in, and passes it to the worker in the disk's
-`Target.extra`.
+while a Greaseweazle is plugged in (it looks every 2 s while idle, and on Make
+Image), and passes it to the worker in the disk's `Target.extra`.
 
 Afterwards `floppy.check` decodes the saved image with the usual formats to count
 readable sectors, for the receipt.

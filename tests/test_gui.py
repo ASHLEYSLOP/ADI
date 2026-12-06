@@ -53,7 +53,7 @@ class Window(gui.App):
         self.said: list[str] = []
         self.shown: list[str] = []
         self.sent: list[dict] = []  # to the worker
-        self.busy, self.pending = False, []
+        self.busy, self.pending, self.looking = False, [], False
         self.job_gen, self.job_done = 1, False
         self.placing = self.closing = self.quit = False
         self.stopping = self.stop_shown = False
@@ -434,6 +434,30 @@ def test_the_40_track_box_shows_only_while_a_greaseweazle_is_plugged_in(monkeypa
     window.on_scan(devices.Scan(targets=[ZIP]))  # Make Image, with it unplugged
     assert not window.forty_shown and started == [ZIP]
     window.on_scan(devices.Scan(targets=[GW]))
+    assert window.forty_shown
+
+
+def test_the_40_track_box_appears_when_a_greaseweazle_is_plugged_in_later(monkeypatch):
+    # So it can be ticked before the Make Image click that would start the read.
+    window, plugged, again = Window(), list[str](), []
+    window.root = cast(tk.Tk, SimpleNamespace(after=lambda ms, call: again.append(call)))
+    monkeypatch.setattr(devices, "find_greaseweazles", lambda: plugged)
+    window.look_again_for_greaseweazles()  # at launch
+    window.handle(window.q.get(timeout=5))
+    assert not window.forty_shown
+    plugged.append("/dev/ttyACM0")
+    again.pop()()  # a couple of seconds later
+    window.handle(window.q.get(timeout=5))
+    assert window.forty_shown and again == [window.look_again_for_greaseweazles]
+
+
+def test_the_40_track_box_isnt_looked_for_during_a_job(monkeypatch):
+    window = Window()
+    window.busy, window.forty_shown = True, True
+    monkeypatch.setattr(devices, "find_greaseweazles", lambda: [])
+    window.look_again_for_greaseweazles()
+    assert window.q.empty() and not window.looking
+    window.handle({"type": "greaseweazles", "found": False})  # a look from before
     assert window.forty_shown
 
 

@@ -47,6 +47,10 @@ log = logging.getLogger(__name__)
 # reporting as it goes. If it says nothing for this long, it's stuck: closing the
 # window gives up on it.
 QUIET_WHILE_STOPPING = 60
+# How often, in ms, the window looks for a Greaseweazle while it's idle, so the
+# 40-track box is there before Make Image is clicked. Listing USB serial ports is
+# quick and needs no permission.
+LOOK_FOR_GREASEWEAZLES_EVERY = 2000
 
 TEXT = {
     "ready": "Put your disk in the drive, then click Make Image.",
@@ -408,7 +412,8 @@ class App:
         self.question_box: tk.Toplevel | None = None
         self.heard = time.monotonic()  # when the worker last said anything
         root.after(100, self.poll)
-        threading.Thread(target=self.look_for_greaseweazles, daemon=True).start()
+        self.looking = False  # for a Greaseweazle, just now
+        self.look_again_for_greaseweazles()
         if os.environ.get("ADI_DEV_AUTOCLICK") == "1":  # testing: press the button once
             root.after(1500, lambda: self.button.event_generate("<ButtonRelease-1>", x=20, y=20))
         root.update_idletasks()
@@ -558,8 +563,16 @@ class App:
 
         threading.Thread(target=look, daemon=True).start()
 
+    def look_again_for_greaseweazles(self):
+        """Looks for a Greaseweazle now, unless a job is running, and again in a
+        couple of seconds. (Make Image looks too, with the disks.)"""
+        if not self.busy and not self.looking:
+            self.looking = True
+            threading.Thread(target=self.look_for_greaseweazles, daemon=True).start()
+        self.root.after(LOOK_FOR_GREASEWEAZLES_EVERY, self.look_again_for_greaseweazles)
+
     def look_for_greaseweazles(self):
-        """At launch: is a Greaseweazle plugged in? (Make Image looks again.)"""
+        """Is a Greaseweazle plugged in? (On its own thread.)"""
         try:
             found = bool(devices.find_greaseweazles())
         except Exception:
@@ -656,7 +669,9 @@ class App:
             self.placed(msg)
             return
         if kind == "greaseweazles":
-            self.show_forty(msg["found"])
+            self.looking = False
+            if not self.busy:  # a job's own scan has the last word until it ends
+                self.show_forty(msg["found"])
             return
         if msg.get("gen") != self.job_gen or self.job_done:
             return
