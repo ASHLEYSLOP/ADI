@@ -72,6 +72,19 @@ def test_a_disk_thats_gone_is_given_up_on_at_once(monkeypatch):
     assert clock.now < 5 and len(mac.unmounts()) == 2  # once, then the force
 
 
+def test_an_app_whose_path_has_brackets_is_named_in_full():
+    answer = mac_answer(
+        1,
+        "Unmount of disk7 failed: at least one volume could not be unmounted\n"
+        "Unmount was dissented by PID 900 (/Applications/Foo (Beta).app/Contents/MacOS/Foo)\n"
+        "Dissenter parent PPID 1 (/sbin/launchd)\n",
+    )
+    assert answer.holders == [
+        Holder(900, "/Applications/Foo (Beta).app/Contents/MacOS/Foo", "/sbin/launchd")
+    ]
+    assert judge(answer.holders[0]).name == "Foo (Beta)"
+
+
 def test_an_app_that_says_no_its_own_way_is_named_by_its_pid():
     answer = mac_answer(1, "Unmount of disk7 failed: 'A backup is running' (PID 4242)\n")
     assert answer.holders == [Holder(4242, "", "")]

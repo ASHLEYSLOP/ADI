@@ -269,8 +269,9 @@ def mac_answer(code, output):
         return Answer(free=True)
     if re.search(r"^Unmount failed for |^Unable to find disk", output, re.M):
         return Answer(give_up=True)
-    who = re.search(r"(?<!P)PID (\d+)(?: \(([^)]*)\))?", output)
-    parent = re.search(r"PPID \d+ \(([^)]*)\)", output)
+    # The path runs to the line's last ")", as an app's may have its own: "Foo (Beta).app".
+    who = re.search(r"(?<!P)PID (\d+)(?: \((.*)\)\s*$)?", output, re.M)
+    parent = re.search(r"PPID \d+ \((.*)\)\s*$", output, re.M)
     if not who:
         return Answer()
     return Answer(holders=[Holder(int(who[1]), who[2] or "", parent[1] if parent else "")])
