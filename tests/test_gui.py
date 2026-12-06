@@ -208,15 +208,16 @@ def test_a_copy_to_another_drive_that_fails_leaves_nothing_behind(homes, monkeyp
     (temp / "ADI-abc123" / os.path.basename(path) / "About this image.txt").write_text("r")
     other_drive(monkeypatch, path)
     copied: list[str] = []
-    real_copyfile = shutil.copyfile
+    real_copytree = shutil.copytree
 
-    def copyfile(a, b, **kw):  # the drive fills up after the first file
+    def copy(a, b, **kw):  # the drive fills up after the first file
         if copied:
             raise OSError(errno.ENOSPC, "No space left on device")
         copied.append(a)
-        return real_copyfile(a, b, **kw)
+        return shutil.copy2(a, b, **kw)
 
-    monkeypatch.setattr(shutil, "copyfile", copyfile)
+    # Through copytree's copy_function, as Windows' copy2 doesn't call copyfile.
+    monkeypatch.setattr(shutil, "copytree", lambda a, b: real_copytree(a, b, copy_function=copy))
     said, shown = finish({"path": path, "name": os.path.basename(path)})
     assert os.listdir(downloads) == []  # no half-copied folder that looks finished
     assert sorted(os.listdir(path)) == ["About this image.txt", "GAME.img"]  # still whole
