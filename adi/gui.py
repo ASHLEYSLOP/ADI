@@ -471,11 +471,10 @@ class App:
 
         def look():
             try:
-                found = devices.scan(ALLOW_VIRTUAL)
+                self.q.put({"type": "scan", "scan": devices.scan(ALLOW_VIRTUAL)})
             except Exception:
                 log.exception("looking for disks failed")
-                found = devices.Scan()
-            self.q.put({"type": "scan", "scan": found})
+                self.q.put({"type": "scan", "scan": devices.Scan(), "failed": True})
 
         threading.Thread(target=look, daemon=True).start()
 
@@ -555,7 +554,10 @@ class App:
     def handle(self, msg):
         kind = msg["type"]
         if kind == "scan":
-            self.on_scan(msg["scan"])
+            if msg.get("failed"):  # not the same as finding no disk
+                self.idle(TEXT["crash"])
+            else:
+                self.on_scan(msg["scan"])
             return
         if kind == "placed":
             self.placed(msg)
@@ -684,6 +686,24 @@ def result_text(status, hint, dest, in_home):
             "Check there's a disk in the floppy drive, and that the drive has power "
             "and is plugged into the Greaseweazle."
         )
+    report = f"I put a problem report in {where} with the details."
+    if hint == "firmware":
+        return (
+            "Your Greaseweazle needs its firmware updated (or is still in update mode), "
+            f"so I couldn't use it. {report}"
+        )
+    if hint == "space":
+        return (
+            "This computer ran out of free space while I was reading the disk. "
+            f"Free up some space and try again. {report}"
+        )
+    if hint == "permission":
+        fix = (
+            "Install pkexec, or start me with sudo, then try again."
+            if IS_LINUX
+            else "Click Make Image to try again, and allow it when asked."
+        )
+        return f"Your computer wouldn't let me read the disk, so it isn't the disk's fault. {fix} {report}"
     return (
         "Sorry, I couldn't read this disk. You could try cleaning it gently, or "
         f"trying another drive. I put a problem report in {where} in case "

@@ -140,6 +140,24 @@ def test_a_worker_crash_is_logged_with_its_traceback(caplog):
     assert "ValueError: kaboom" in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("hint", "words"),
+    [
+        ("firmware", "needs its firmware updated"),
+        ("space", "ran out of free space"),
+        ("permission", "isn't the disk's fault"),
+        (None, "try cleaning it gently"),
+    ],
+)
+def test_a_failure_message_names_the_cause(homes, hint, words):
+    temp, _ = homes
+    path = result_folder(temp, name="Problem report 2026-12-03 14-22")
+    said, _ = finish(
+        {"status": "failed", "hint": hint, "path": path, "name": os.path.basename(path)}
+    )
+    assert words in said[-1] and "problem report" in said[-1]
+
+
 def test_a_failed_disk_scan_is_logged(caplog, monkeypatch):
     def scan(allow_virtual):
         raise OSError("diskutil went away")
@@ -147,8 +165,9 @@ def test_a_failed_disk_scan_is_logged(caplog, monkeypatch):
     monkeypatch.setattr(gui.devices, "scan", scan)
     window = Window()
     window.on_click()
-    assert window.q.get(timeout=3)["scan"].targets == []
+    window.handle(window.q.get(timeout=3))
     assert "diskutil went away" in caplog.text
+    assert window.said == [gui.TEXT["crash"]]  # not "I can't find a disk"
 
 
 def test_moving_the_result_doesnt_freeze_the_window(homes, monkeypatch):

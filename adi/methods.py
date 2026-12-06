@@ -175,7 +175,13 @@ def last_lines(path, count=3, pattern=None):
         return ""
     lines = [line.strip() for line in re.split(r"[\r\n]", text) if line.strip()]
     if pattern:
-        lines = [line for line in lines if re.search(pattern, line, re.I)] or lines
+        picked = []
+        for i, line in enumerate(lines):
+            if re.search(pattern, line, re.I):
+                if line.endswith(":") and i + 1 < len(lines):  # gw's "** FATAL ERROR:"
+                    line = f"{line} {lines[i + 1]}"  # gives the reason on the next line
+                picked.append(line)
+        lines = picked or lines
     return " / ".join(lines[-count:])[:500]
 
 
@@ -610,6 +616,3 @@ class GreaseweazleRead(Method):
         if os.path.exists(scp) and os.path.getsize(scp) > 0:
             return Outcome("partial", bad_bytes=1 << 30, description=desc, note=note)
         return Outcome("failed", note=note or f"gw exited with code {rc}")
-
-
-NO_INDEX_PATTERN = re.compile(r"no index|not ready|track 0", re.I)

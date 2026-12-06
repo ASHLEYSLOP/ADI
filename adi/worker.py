@@ -12,6 +12,7 @@ import datetime
 import json
 import logging
 import os
+import re
 import shutil
 import socket
 import tempfile
@@ -32,7 +33,7 @@ from adi.common import (
     stamp,
     work_parent,
 )
-from adi.methods import NO_INDEX_PATTERN, chain_for
+from adi.methods import chain_for
 from adi.receipt import write_receipt
 
 log = logging.getLogger(__name__)
@@ -194,6 +195,30 @@ def make_work_dir(requested_parent):
     return tempfile.mkdtemp(prefix="ADI-", dir=work_parent(requested_parent))
 
 
+# When every method failed, what their notes say about why, most telling first. The
+# window explains each of these; anything else is put down to the disk.
+CAUSES = [
+    ("firmware", re.compile(r"firmware", re.I)),  # gw: needs an update, or in update mode
+    ("space", re.compile(r"no space left|errno 28\b|not enough space|disk full", re.I)),
+    (
+        "permission",
+        re.compile(r"permission denied|operation not permitted|access is denied", re.I),
+    ),
+]
+NO_INDEX = re.compile(r"no index|not ready|track 0", re.I)  # no disk, or no drive, on gw
+
+
+def failure_cause(target, attempts):
+    """Why nothing could be read, if the methods' notes say: one of CAUSES, "greaseweazle"
+    when every Greaseweazle drive saw no disk, or None (the disk itself, probably)."""
+    for cause, pattern in CAUSES:
+        if any(pattern.search(a.note or "") for a in attempts):
+            return cause
+    if target.kind == "flux" and all(NO_INDEX.search(a.note or "") for a in attempts):
+        return "greaseweazle"
+    return None
+
+
 def needed_space(target):
     if not target.size:
         return 0
@@ -239,12 +264,9 @@ def run_job(target, link, args):
             devices.eject(target)
         hand_over(work, args.uid, args.gid)
         result = {"type": "done", "status": status, "path": final, "name": name}
-        if (
-            not best
-            and target.kind == "flux"
-            and all(NO_INDEX_PATTERN.search(a.note or "") for a in attempts)
-        ):
-            result["hint"] = "greaseweazle"
+        cause = None if best else failure_cause(target, attempts)
+        if cause:
+            result["hint"] = cause
         return result
     except BaseException:
         logs.stop(log_file)

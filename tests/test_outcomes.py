@@ -114,6 +114,12 @@ def test_gw_error_exit_with_a_file_is_partial_with_an_unknown_amount(tmp_path, m
     assert outcome.note == "FATAL ERROR: USB disconnected"
 
 
+def test_gw_fatal_error_keeps_the_reason_gw_prints_on_the_next_line(tmp_path, monkeypatch):
+    log = "T0.0: Raw Flux\n** FATAL ERROR:\nTrack0 signal absent\nTime elapsed: 2.10 seconds\n"
+    outcome, _, _ = run_gw(tmp_path, monkeypatch, gw_step(1, None, log))
+    assert outcome.status == "failed" and outcome.note == "** FATAL ERROR: Track0 signal absent"
+
+
 def test_gw_no_file_is_failed_with_the_log_error(tmp_path, monkeypatch):
     log = "Command Failed: GetFluxStatus: No Index\n"
     outcome, _, _ = run_gw(tmp_path, monkeypatch, gw_step(0, b"", log))
@@ -427,6 +433,23 @@ def test_greaseweazle_hint_when_every_drive_says_no_index(worker_env, monkeypatc
     assert result["hint"] == "greaseweazle" and result["name"].startswith("Problem report ")
     assert sorted(os.listdir(work)) == [result["name"]]  # _attempts, _logs, _tools removed
     assert ejected == []
+
+
+@pytest.mark.parametrize(
+    ("note", "hint"),
+    [
+        ("ERROR: Device firmware version 0.27 is unsupported", "firmware"),
+        ("ERROR: Device is in Firmware Update Mode", "firmware"),
+        ("OSError: [Errno 28] No space left on device", "space"),
+        ("PermissionError: [Errno 13] Permission denied: '/dev/sr0'", "permission"),
+        ("no sector of /dev/rdisk4 could be read", None),  # the disk, as far as we know
+    ],
+)
+def test_a_failed_job_says_why_when_the_notes_tell(worker_env, monkeypatch, note, hint):
+    chain = [Scripted("first", Outcome("failed", note=note)), Scripted("x", Outcome("failed"))]
+    monkeypatch.setattr(worker, "chain_for", lambda target: chain)
+    target = Target(kind="optical", id="disk4", name="CD or DVD", size=0)
+    assert run_job(target, FakeLink(), ARGS).get("hint") == hint
 
 
 def test_a_finished_job_leaves_only_its_folder_and_ejects(worker_env, monkeypatch):
