@@ -172,7 +172,9 @@ class Channel:
     """The window's end of the socket the worker reports on.
 
     One listener runs for the window's whole life. Each job gets a new token, and
-    a worker is let in only if it says the current job's token.
+    a worker is let in only if it says the current job's token. A token lets in
+    one connection, once: it is on the worker's command line, where other
+    accounts on the computer can see it.
     """
 
     def __init__(self, q):
@@ -184,15 +186,17 @@ class Channel:
         self.port = self.srv.getsockname()[1]
         self.conn = None
         self.gen = 0
-        self.expected = None  # (token, gen) of the job now starting or running
+        self.expected = None  # (token, gen) of the job whose worker hasn't connected yet
+        self.lock = threading.Lock()
         self.closed = False
         threading.Thread(target=self._serve, daemon=True).start()
 
     def expect(self, token):
-        self.gen += 1
-        self.conn = None
-        self.expected = (token, self.gen)
-        return self.gen
+        with self.lock:
+            self.gen += 1
+            self.conn = None
+            self.expected = (token, self.gen)
+            return self.gen
 
     def _serve(self):
         while not self.closed:
@@ -210,10 +214,13 @@ class Channel:
             conn.settimeout(15)
             reader = conn.makefile("r", encoding="utf-8")
             hello = json.loads(reader.readline() or "{}")
-            expected = self.expected
-            if not expected or not secrets.compare_digest(str(hello.get("token", "")), expected[0]):
-                conn.close()
-                return
+            token = str(hello.get("token", ""))
+            with self.lock:
+                expected = self.expected
+                if not expected or not secrets.compare_digest(token, expected[0]):
+                    conn.close()
+                    return
+                self.expected = None
             conn.settimeout(None)
         except (OSError, ValueError, AttributeError):
             conn.close()
@@ -239,8 +246,9 @@ class Channel:
 
     def close(self):
         self.closed = True
-        self.gen += 1
-        self.expected = None
+        with self.lock:
+            self.gen += 1
+            self.expected = None
         for s in (self.conn, self.srv):
             try:
                 if s:

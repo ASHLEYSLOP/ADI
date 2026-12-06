@@ -48,3 +48,23 @@ def test_wrong_or_old_token_is_turned_away():
         assert q.empty()
     finally:
         ch.close()
+
+
+def test_a_token_lets_one_worker_in_once():
+    # The token is on the worker's command line, where other accounts can read it. Once the
+    # real worker is in, a second connection with the same token must be turned away.
+    q: queue.Queue[dict] = queue.Queue()
+    ch = Channel(q)
+    try:
+        gen = ch.expect("job")
+        worker = hello(ch.port, "job")
+        assert next_message(q) == {"type": "connected", "gen": gen}
+        impostor = hello(ch.port, "job")
+        impostor.settimeout(3)
+        assert impostor.recv(1) == b""  # the window hung up
+        impostor.close()
+        worker.sendall(b'{"type": "status", "text": "Reading your disk\\u2026"}\n')
+        assert next_message(q)["type"] == "status"  # the real worker is still connected
+        worker.close()
+    finally:
+        ch.close()
