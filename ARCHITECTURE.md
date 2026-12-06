@@ -72,8 +72,8 @@ the person, puts anything in their folders.
 
 | Disk | Methods, best first |
 | --- | --- |
-| CD or DVD | redumper; cdrdao (Linux); ADI's copier, then again through the second device path; hdiutil (Mac); ddrescue and dd (Linux) |
-| Floppy, Zip, memory card… | ADI's copier, twice as above; hdiutil (Mac); ddrescue and dd (Linux) |
+| CD or DVD | redumper; cdrdao (Linux); ADI's copier, then on Windows again through a second device path; hdiutil (Mac); ddrescue and dd (Linux) |
+| Floppy, Zip, memory card… | ADI's copier, with Windows' second path as above; hdiutil (Mac); ddrescue and dd (Linux) |
 | Floppy through a Greaseweazle | Greaseweazle, drive A, B, 0 and 1 (the usual cable setups) |
 
 Each method returns an `Outcome` whose `Status` is complete, partial (some parts
@@ -83,8 +83,8 @@ over one with only the data track, then the one with the fewest bad bytes.
 
 Outside tools run through `methods.run_tool`: their output goes to a log and is
 read for progress. A tool that prints nothing for longer than its quiet limit
-counts as stuck and is stopped, with Ctrl-C first, then firmly. The limits are
-guesses still to be measured (SMOKE_TEST.md).
+counts as stuck and is stopped, with Ctrl-C first, then firmly (`methods.stop`).
+The limits are guesses still to be measured (SMOKE_TEST.md).
 
 ## When a job ends early
 
@@ -112,8 +112,16 @@ Greaseweazle reads raw magnetic flux, every bit in any format: 82 cylinders, bot
 sides, 3 revolutions a track, saved as .scp. ADI never tells it a format, so a
 wrong guess can't lose anything. It runs as the `--gw` role in its own process, so
 it can be stopped on its own, and its output goes to a log file because the built
-app has no console. Stopped with Ctrl-C, gw saves the tracks it has read. Windows
-has no Ctrl-C for a program without a window, so there it's ended outright.
+app has no console. Stopped with Ctrl-C, gw saves the tracks it has read and turns
+the drive off. Windows has no Ctrl-C for a program without a window, so the worker
+starts the role with a pipe on its input and, on Windows, writes a line to it; the
+role takes that as Ctrl-C (`main.stop_on_input`). The pipe closing, when the worker
+ends, does the same, so gw isn't left reading on its own.
+
+The "40-track 5¼-inch disk" box adds `step=2` to the tracks gw reads, for a 40-track
+disk in an 80-track drive, and reads only cylinders 0-39. The window shows it only
+while a Greaseweazle is plugged in, and passes it to the worker in the disk's
+`Target.extra`.
 
 Afterwards `floppy.check` decodes the saved image with the usual formats to count
 readable sectors, for the receipt.

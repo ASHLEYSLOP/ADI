@@ -74,16 +74,18 @@ receipt's count of bad sectors will be wrong.
 
 ## Stopping, and taking the disk out (ADI-002)
 
-Until the Stop button is in, closing the window does the same.
-
-- [ ] Stop partway through a CD, a USB floppy or Zip disk, and a Greaseweazle read.
-      Each time the window should say "Stopped. I saved what I'd read so far…" and
-      the folder's name should end in CANCELLED. Its receipt should say what's
+- [ ] Click Stop (under the progress bar) partway through a CD, a USB floppy or Zip
+      disk, and a Greaseweazle read. Each time the window should say "Stopping… I'll
+      save what I've read so far." and then "Stopped. I saved what I'd read so far…",
+      and the folder's name should end in CANCELLED. Its receipt should say what's
       missing.
-- [ ] On a Mac or Linux, the Greaseweazle's CANCELLED folder should have an .scp
-      with the tracks read so far, and the receipt should say "Every track after
-      cylinder X, side Y." Windows can't ask Greaseweazle to stop nicely, so it's
-      ended outright. Write down what's left there.
+- [ ] Do it once more by closing the window instead. It should ask first, then close
+      once what was read is saved.
+- [ ] On every system, the Greaseweazle's CANCELLED folder should have an .scp with
+      the tracks read so far, and the receipt should say "Every track after cylinder
+      X, side Y." The drive's motor should stop. Windows has no Ctrl-C for a program
+      without a window, so there ADI tells Greaseweazle to stop another way, which
+      only the automated tests have tried.
 - [ ] Take a disk out of a USB floppy drive partway through. The window should say
       "The disk was taken out before I finished", and the folder should keep what
       was read.
@@ -104,6 +106,24 @@ own software.
 - [ ] Read a copy-protected game disk. Write down what Decoded says and whether it
       reads as alarming.
 - [ ] Write down how long "Checking what was read…" took, and on which computer.
+
+## 40-track disks
+
+The "40-track 5¼-inch disk" box makes the drive step twice per track, reading
+cylinders 0-39 of a 40-track disk in an 80-track (1.2 MB) drive.
+
+- [ ] With a Greaseweazle plugged in, the box should be under the button, unticked.
+      Unplug it and click Make Image: the box should go.
+- [ ] Read a 360 KB PC disk in a 1.2 MB drive with the box ticked. The receipt's Image
+      line should say "cylinders 0-39 of a 40-track disk", and Decoded should say
+      "All 720 sectors, reading it as a 360 KB PC-style disk". A 1.2 MB drive spins at
+      360 rpm, not the 300 of a 360 KB drive, and the check has only been tried on
+      images made for 300 rpm, so write down what it says.
+- [ ] Read a Commodore 64 or Apple II disk the same way. Decoded should say "None of
+      the usual formats fit". Check the .scp opens in a tool that knows the format.
+- [ ] If you have an old 40-track drive, read a 360 KB disk in it with the box
+      unticked, and write down what happens: ADI asks it for 82 cylinders, more than
+      it has.
 
 ## The time left
 
