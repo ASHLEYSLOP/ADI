@@ -168,7 +168,18 @@ def names(judged):
 def take_disk(job, disk, budget, clock=time.monotonic, sleep=time.sleep):
     """Gets the disk to ADI as Ashley decided (see the top of this file), and returns
     an Access. `disk` is the system's part; `job` gives the status line, Stop and the
-    question."""
+    question. If it's stopped on the way (Cancel or Stop), what was done so far is put
+    back: a Mac disk with several volumes may be part unmounted, and a Windows volume
+    opened to lock."""
+    try:
+        return get_disk_to_adi(job, disk, budget, clock, sleep)
+    except BaseException:
+        Access("", disk).finish(ejected=False)
+        raise
+
+
+def get_disk_to_adi(job, disk, budget, clock, sleep):
+    """take_disk(), up to having the disk."""
     if disk.read_only():
         return Access(disk.as_is(), disk)
     began = clock()

@@ -318,6 +318,14 @@ def test_cancel_stops_before_reading(monkeypatch):
         take(Asker(["cancel"]), MacDisk(FLOPPY))
 
 
+def test_cancel_puts_back_what_was_done_so_far(monkeypatch):
+    # diskutil may have unmounted some of a disk's volumes before one said no.
+    mac = Mac(monkeypatch, [(1, TERMINAL)])
+    with pytest.raises(Cancelled):
+        take(Asker(["cancel"]), MacDisk(FLOPPY))
+    assert ["diskutil", "mountDisk", "disk7"] in mac.ran
+
+
 def test_an_app_that_says_no_its_own_way_is_named(monkeypatch):
     Mac(monkeypatch, [(1, "Unmount of disk7 failed: 'A backup is running' (PID 4242)\n")])
     job = Asker(["anyway"])
@@ -567,6 +575,17 @@ def test_windows_refuses_the_first_lock_on_purpose():
     assert got.words == "locked, so nothing else could use it while it was read"
     assert lock.tries == 2 and clock.now == pytest.approx(0.1)
     got.finish(ejected=False)
+    assert lock.released
+
+
+def test_stop_lets_go_of_the_volume_opened_to_lock():
+    lock = Lock([32])
+    disk = access.WinDisk(CARD, lock)
+    disk.read_only = lambda: False  # type: ignore[method-assign]
+    job = Asker()
+    job.link.cancel.set()
+    with pytest.raises(Cancelled):
+        take(job, disk, CARD)
     assert lock.released
 
 
