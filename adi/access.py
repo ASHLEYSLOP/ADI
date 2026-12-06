@@ -85,6 +85,40 @@ HELPERS = {
     "photoanalysisd": "Photos (in the background)",
     "mediaanalysisd": "Photos (in the background)",
     "cloudphotod": "Photos (in the background)",
+    # Linux
+    "nautilus": "Files",
+    "nemo": "Nemo",
+    "caja": "Caja",
+    "thunar": "Thunar",
+    "Thunar": "Thunar",
+    "dolphin": "Dolphin",
+    "pcmanfm": "PCManFM",
+    "pcmanfm-qt": "PCManFM",
+    "kioworker": "the desktop's file service",
+    "kiod6": "the desktop's file service",
+    "kiod5": "the desktop's file service",
+    "udisksd": "the desktop's disk service",
+    "gvfsd": "the desktop's disk service",
+    "gvfsd-fuse": "the desktop's disk service",
+    "gvfsd-trash": "the desktop's disk service",
+    "gvfs-udisks2-volume-monitor": "the desktop's disk service",
+    "tracker-miner-fs-3": "the desktop's search",
+    "tracker-extract-3": "the desktop's search",
+    "localsearch-3": "the desktop's search",
+    "baloo_file": "the desktop's search",
+    "baloo_file_extractor": "the desktop's search",
+    "clamonacc": "the virus scanner",
+}
+FILE_MANAGERS = {
+    "nautilus",
+    "nemo",
+    "caja",
+    "thunar",
+    "Thunar",
+    "dolphin",
+    "pcmanfm",
+    "pcmanfm-qt",
+    "kioworker",  # does Dolphin's copying
 }
 NOBODY = {"kernel_task", "launchd", "diskarbitrationd"}  # the system itself
 SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh"}
@@ -216,8 +250,9 @@ def get_disk_to_adi(job, disk, budget, clock, sleep):
 
 
 def everyone(disk, answer):
-    """What holds the disk: what the system named, and what the system's part finds
-    (a Mac names only one, so an app could hide behind Spotlight)."""
+    """What holds the disk: what the system's part finds, and what the system named
+    (a Mac names only one, so an app could hide behind Spotlight). Where both name a
+    process, the system's part wins, as it knows whether the process is writing."""
     found = {h.pid: h for h in disk.holders()}
     for h in answer.holders:
         found.setdefault(h.pid, h)
@@ -593,44 +628,6 @@ class WinDisk:
 
 # ---------------------------------------------------------------- Linux
 
-# Linux's own helpers, by program name, which only look at a disk.
-LINUX_HELPERS = {
-    "nautilus": "Files",
-    "nemo": "Nemo",
-    "caja": "Caja",
-    "thunar": "Thunar",
-    "Thunar": "Thunar",
-    "dolphin": "Dolphin",
-    "pcmanfm": "PCManFM",
-    "pcmanfm-qt": "PCManFM",
-    "kioworker": "the desktop's file service",
-    "kiod6": "the desktop's file service",
-    "kiod5": "the desktop's file service",
-    "udisksd": "the desktop's disk service",
-    "gvfsd": "the desktop's disk service",
-    "gvfsd-fuse": "the desktop's disk service",
-    "gvfsd-trash": "the desktop's disk service",
-    "gvfs-udisks2-volume-monitor": "the desktop's disk service",
-    "tracker-miner-fs-3": "the desktop's search",
-    "tracker-extract-3": "the desktop's search",
-    "localsearch-3": "the desktop's search",
-    "baloo_file": "the desktop's search",
-    "baloo_file_extractor": "the desktop's search",
-    "clamonacc": "the virus scanner",
-}
-HELPERS.update(LINUX_HELPERS)
-FILE_MANAGERS = {
-    "nautilus",
-    "nemo",
-    "caja",
-    "thunar",
-    "Thunar",
-    "dolphin",
-    "pcmanfm",
-    "pcmanfm-qt",
-    "kioworker",  # does Dolphin's copying
-}
-
 
 def unescape(path):
     """A path from /proc/self/mountinfo, where a space is \\040 and so on."""
@@ -659,15 +656,15 @@ class LinuxDisk:
     retry_after_check = 0.0
     can_ask = True
 
-    def __init__(self, target, proc="/proc", sys="/sys", unmount=umount):
+    def __init__(self, target, proc="/proc", sysfs="/sys", unmount=umount):
         self.dev, self.name = target.id, os.path.basename(target.id)
-        self.proc, self.sys, self.unmount = proc, sys, unmount
+        self.proc, self.sysfs, self.unmount = proc, sysfs, unmount
         self.made_read_only: list[str] = []
 
     def _devices(self):
         """The disk's and its partitions' device numbers (8:16) and paths."""
         found = {}
-        base = os.path.join(self.sys, "class", "block", self.name)
+        base = os.path.join(self.sysfs, "class", "block", self.name)
         for name in [self.name, *sorted(os.listdir(base) if os.path.isdir(base) else [])]:
             where = base if name == self.name else os.path.join(base, name)
             if name != self.name and not name.startswith(self.name):
@@ -704,7 +701,7 @@ class LinuxDisk:
 
     def read_only(self):
         try:
-            with open(os.path.join(self.sys, "class", "block", self.name, "ro")) as f:
+            with open(os.path.join(self.sysfs, "class", "block", self.name, "ro")) as f:
                 return f.read().strip() == "1"
         except OSError:
             return False
