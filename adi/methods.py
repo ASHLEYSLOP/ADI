@@ -22,9 +22,9 @@ from adi.common import (
     NO_WINDOW,
     Cancelled,
     find_redumper,
-    resource_root,
     redumper_root,
     redumper_version,
+    resource_root,
     self_command,
 )
 from adi.rescue import rescue_copy, write_bad_sector_map

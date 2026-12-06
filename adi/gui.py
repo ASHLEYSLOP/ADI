@@ -198,7 +198,7 @@ class Channel:
         while not self.closed:
             try:
                 conn, _ = self.srv.accept()
-            except socket.timeout:  # wakes us now and then to notice close()
+            except TimeoutError:  # wakes us now and then to notice close()
                 continue
             except OSError:
                 time.sleep(0.2)

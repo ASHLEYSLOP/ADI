@@ -43,6 +43,7 @@ def download(url):
     context = None
     try:  # python.org's macOS Python has no certificates of its own
         import ssl
+
         import certifi
 
         context = ssl.create_default_context(cafile=certifi.where())
