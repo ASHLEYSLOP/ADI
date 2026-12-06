@@ -362,7 +362,7 @@ class MacDisk:
     def __init__(self, target):
         self.id = target.id
         self.virtual = target.extra.get("virtual")  # a disk image, for testing
-        self.unmounted = False
+        self.was_mounted: bool | None = None  # before ADI first asked: what to put back
         self._listing: str | None = None
 
     def listing(self):
@@ -399,14 +399,20 @@ class MacDisk:
         disk = re.compile(rf"/dev/r?(?:{ids})(s\d+)?\b")
         return code == 0 and any("fsck" in line and disk.search(line) for line in out.splitlines())
 
+    def mounted(self):
+        """Whether any of the disk's volumes is mounted (or `mount` can't say)."""
+        code, out = run_quiet(["mount"], timeout=10)
+        return code != 0 or bool(mac_mounts(self.ids(), out))
+
     def let_go(self, timeout):
+        if self.was_mounted is None:
+            self.was_mounted = self.mounted()
         code, out = run_quiet(["diskutil", "unmountDisk", self.id], timeout=timeout)
         log.info("diskutil unmountDisk %s: %s %s", self.id, code, out.strip())
         answer = mac_answer(code, out)
         for h in answer.holders:
             if h.pid > 0 and not h.program:  # an app that said no its own way
                 h.program, h.parent = self._program(h.pid)
-        self.unmounted = self.unmounted or answer.free
         return answer
 
     def let_go_words(self, took):
@@ -447,7 +453,6 @@ class MacDisk:
     def force(self):
         code, out = run_quiet(["diskutil", "unmountDisk", "force", self.id], timeout=60)
         log.info("diskutil unmountDisk force %s: %s %s", self.id, code, out.strip())
-        self.unmounted = self.unmounted or code == 0
         return code == 0
 
     def take(self, judged, took, chosen=False):
@@ -461,7 +466,10 @@ class MacDisk:
         return "macOS wouldn't let go, possibly because of read errors; read anyway"
 
     def finish(self, ejected):
-        if self.unmounted and not ejected and not self.virtual:  # show it in Finder again
+        """Mounts the disk again, to show it in Finder, if it was mounted before ADI
+        asked for it and it's still in. (Mounting an Amiga or unformatted floppy that
+        never was would only bring up macOS's "Initialize…" box.)"""
+        if self.was_mounted and not ejected and not self.virtual:
             run_quiet(["diskutil", "mountDisk", self.id])
 
 

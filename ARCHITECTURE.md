@@ -146,7 +146,8 @@ Each system does it its own way:
   which leaves out a Finder window open on the disk: it only watches, and doesn't
   hold the disk. `lsof` adds which of them are writing.
   Taking over is `diskutil unmountDisk force`. The disk is mounted again afterwards
-  only if ADI unmounted it and it's still in.
+  only if it was mounted before ADI asked for it and it's still in (an Amiga or
+  unformatted floppy never is).
 - **Windows** (`WinDisk`): a lock on the volume (`winapi.VolumeLock`), tried every
   0.1 s and held until the image is made. Windows refuses the first try on purpose.
   Naming what has a disk open needs a deeper lookup, so Windows never asks: if the

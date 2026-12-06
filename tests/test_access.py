@@ -135,11 +135,12 @@ class Mac:
         ps=None,
         users=None,
         repairing=(),
+        mounted=True,
     ):
         self.answers, self.force, self.checking = list(answers), force, list(checking)
         self.repairing, self.repair_asked = list(repairing), list[list[str]]()
         self.ran: list[list[str]] = []
-        self.writable, self.lsof = writable, lsof
+        self.writable, self.lsof, self.mounted = writable, lsof, mounted
         self.ps = {4242: "1 /Applications/Backup.app/Contents/MacOS/Backup", **(ps or {})}
         monkeypatch.setattr(access, "run_quiet", self.run)
         # What libproc says keeps the disk from unmounting; None: it couldn't be asked.
@@ -165,7 +166,7 @@ class Mac:
         if cmd[:2] == ["ps", "-o"]:
             return 0, self.ps.get(int(cmd[-1]), "")
         if cmd == ["mount"]:
-            return 0, MOUNT if self.lsof else ""
+            return 0, MOUNT if self.mounted else ""
         if cmd[0] == "lsof":
             return 0, self.lsof
         return 0, ""
@@ -461,6 +462,14 @@ def test_a_disk_adi_let_go_of_is_mounted_again_if_its_still_in(monkeypatch, ejec
     got, _ = take(Asker(), MacDisk(FLOPPY))
     got.finish(ejected)
     assert (["diskutil", "mountDisk", "disk7"] in mac.ran) == remounted
+
+
+def test_a_disk_that_wasnt_mounted_isnt_mounted_afterwards(monkeypatch):
+    # An Amiga or unformatted floppy: diskutil "unmounts" it, but there was nothing.
+    mac = Mac(monkeypatch, [(0, UNMOUNTED)], mounted=False)
+    got, _ = take(Asker(), MacDisk(FLOPPY))
+    got.finish(ejected=False)
+    assert ["diskutil", "mountDisk", "disk7"] not in mac.ran
 
 
 def test_a_disc_is_taken_at_once(monkeypatch):
