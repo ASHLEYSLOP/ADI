@@ -560,6 +560,24 @@ def test_what_a_stopped_method_had_read_is_kept_with_whats_missing(worker_env, m
     assert "  1. copier: stopped partway" in receipt
 
 
+def test_an_earlier_copy_that_beats_the_stopped_one_says_what_it_lacks(worker_env, monkeypatch):
+    work, _, _ = worker_env
+    kept = Outcome("partial", bad_bytes=60_000, missing="Sectors 80 to 195 weren't read.")
+    chain = [
+        Writes("first", Outcome("partial", bad_bytes=512)),
+        Writes("second", Cancelled(), kept),
+    ]
+    monkeypatch.setattr(worker, "chain_for", lambda target: chain)
+    result = run_job(ZIP, FakeLink(), ARGS)
+    assert os.listdir(work / result["name"] / "Other attempts") == ["second"]
+    receipt = flat(receipt_of(work, result))
+    assert "Made with: first" in receipt
+    assert "Missing: About 512 bytes could not be read; those parts are filled with zeros." in (
+        receipt
+    )
+    assert "Sectors 80 to 195" not in receipt and "2. second: stopped partway" in receipt
+
+
 def test_stopping_before_anything_was_read_keeps_nothing(worker_env, monkeypatch):
     work, _, _ = worker_env
     chain = [Scripted("x", Outcome("failed")), Writes("y", Cancelled(), kept=None)]
