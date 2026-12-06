@@ -488,8 +488,9 @@ def test_stop_is_heard_while_asking(tmp_path, monkeypatch):
 class Lock:
     """Replays a volume lock's answers (Windows errors, 0 once locked), the last forever."""
 
-    def __init__(self, errors):
+    def __init__(self, errors, opened=True):
         self.errors, self.tries, self.released = list(errors), 0, False
+        self.opened = opened  # False: the volume couldn't even be opened to lock it
 
     def try_lock(self):
         self.tries += 1
@@ -499,13 +500,23 @@ class Lock:
         self.released = True
 
 
-def take_win(errors, target=CARD):
-    lock = Lock(errors)
+def take_win(errors, target=CARD, opened=True):
+    lock = Lock(errors, opened)
     disk = access.WinDisk(target, lock)
     disk.read_only = lambda: False  # type: ignore[method-assign]
     job = Asker()
     got, clock = take(job, disk, target)
     return got, clock, lock, job
+
+
+def test_a_policy_against_writing_to_removable_disks_isnt_waited_out():
+    # Opening the volume to lock it is refused (5) by the policy, not by an app.
+    got, clock, lock, _ = take_win([5], opened=False)
+    assert lock.tries == 1 and clock.now == 0
+    assert got.words == (
+        "couldn't be locked, because this computer doesn't allow writing to removable "
+        "disks, so it was read while mounted"
+    )
 
 
 def test_windows_refuses_the_first_lock_on_purpose():

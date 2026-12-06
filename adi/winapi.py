@@ -319,6 +319,13 @@ class VolumeLock:
         self.path = "\\\\.\\" + letter
         self.h = None
 
+    @property
+    def opened(self):
+        """Whether the volume could be opened to lock it. Opening it to write is
+        refused (error 5) where a policy denies writing to removable disks: that isn't
+        busy, and trying again won't help."""
+        return self.h is not None
+
     def try_lock(self):
         if self.h is None:
             h = k32.CreateFileW(

@@ -428,7 +428,8 @@ def take_mac_disc(target):
 
 # ---------------------------------------------------------------- Windows
 
-WIN_BUSY = {5, 32}  # access denied, sharing violation: something has the disk open
+WIN_DENIED = 5  # access denied
+WIN_BUSY = {WIN_DENIED, 32}  # and sharing violation, from the lock: something has it open
 WIN_NOT_READY = 21  # spinning up, or no disk: not busy, so keep trying
 
 
@@ -476,6 +477,9 @@ class WinDisk:
 
     def let_go(self, timeout):
         self.error = self.lock.try_lock()
+        if self.error == WIN_DENIED and not self.lock.opened:  # a policy, not busy
+            log.warning("Windows won't let ADI open %s to lock it: writing is denied", self.letter)
+            return Answer(give_up=True)
         if self.error not in (0, *WIN_BUSY):
             log.info("locking %s: Windows error %s", self.letter, self.error)
         return win_answer(self.error)
@@ -488,6 +492,11 @@ class WinDisk:
         return []
 
     def take(self, judged, took, chosen=False):
+        if self.error == WIN_DENIED and not self.lock.opened:
+            return (
+                "couldn't be locked, because this computer doesn't allow writing to "
+                "removable disks, so it was read while mounted"
+            )
         if self.error in WIN_BUSY or self.error == WIN_NOT_READY:
             log.warning("Windows didn't let ADI lock %s in %s", self.letter, seconds(took))
             return (
