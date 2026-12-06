@@ -11,3 +11,5 @@ pillow==13.0.0
 pyinstaller==6.22.3
 pytest==9.2.0
 ruff==0.17.6
+# Compiles the requirements*.txt files; CI checks they match these .in files.
+uv==0.13.13

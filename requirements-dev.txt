@@ -86,3 +86,5 @@ urllib3==2.8.0
     # via
     #   -c requirements.txt
     #   requests
+uv==0.13.13
+    # via -r requirements-dev.in
