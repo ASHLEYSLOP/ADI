@@ -582,9 +582,13 @@ class LinuxDisk:
 
     def mounts(self):
         """Where the disk is mounted, deepest first."""
+        return [path for path, _ in self.mount_table()]
+
+    def mount_table(self):
+        """Where the disk is mounted, deepest first, and whether each is read-only."""
         devices = self._devices()
         paths = set(devices.values()) | {self.dev}
-        found = []
+        found = {}
         try:
             with open(os.path.join(self.proc, "self", "mountinfo"), encoding="utf-8") as f:
                 for line in f:
@@ -592,10 +596,10 @@ class LinuxDisk:
                     rest = fields[fields.index("-") + 1 :] if "-" in fields else []
                     source = rest[1] if len(rest) > 1 else ""
                     if fields[2] in devices or source in paths:
-                        found.append(unescape(fields[4]))
+                        found[unescape(fields[4])] = "ro" in fields[5].split(",")
         except (OSError, IndexError, ValueError):
             log.exception("couldn't read where %s is mounted", self.dev)
-        return sorted(set(found), key=len, reverse=True)
+        return sorted(found.items(), key=lambda mount: len(mount[0]), reverse=True)
 
     def read_only(self):
         try:
@@ -684,8 +688,15 @@ class LinuxDisk:
     def take(self, judged, took, chosen=False):
         """Switches the disk to read-only where it's still mounted: what has it open can
         go on reading, and nothing can change it. That fails while something has a
-        file on it open for writing, and then it's read as it is."""
-        for path in self.mounts():
+        file on it open for writing, and then it's read as it is. A mount that was
+        read-only already (Linux does that to a FAT disk with errors) is left so, and
+        stays so afterwards."""
+        mounted = self.mount_table()
+        if not mounted:  # it let go after all
+            return self.let_go_words(took)
+        for path, read_only in mounted:
+            if read_only:
+                continue
             code, out = run_quiet(["mount", "-o", "remount,ro", path])
             log.info("switching %s to read-only: %s %s", path, code, out.strip())
             if code != 0:
@@ -695,6 +706,8 @@ class LinuxDisk:
                     "have changed it during the read"
                 )
             self.made_read_only.append(path)
+        if not self.made_read_only:
+            return "read while mounted read-only (it already was)"
         who = names(judged)
         when = f"after {seconds(took)}"
         if chosen:

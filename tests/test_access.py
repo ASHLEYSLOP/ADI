@@ -658,6 +658,17 @@ def test_linux_helpers_get_the_disk_switched_to_read_only_without_asking(tmp_pat
 
 
 @needs_links
+def test_a_mount_that_was_read_only_already_isnt_made_writable_afterwards(tmp_path, monkeypatch):
+    # Linux makes a FAT disk read-only when it finds errors on it: leave it so.
+    linux = Linux(tmp_path, monkeypatch, {DISK: [errno.EBUSY]})
+    linux.mountinfo.write_text(MOUNTINFO.replace("DISK rw,nosuid", "DISK ro,nosuid"))
+    linux.process(200, "/usr/bin/nautilus", files=[DISK + "/a.jpg"])
+    got, _ = take(Asker(), linux.disk(), LINUX_FLOPPY)
+    got.finish(ejected=False)
+    assert linux.ran == [] and got.words == "read while mounted read-only (it already was)"
+
+
+@needs_links
 def test_linux_asks_about_an_app_and_image_anyway_switches_to_read_only(tmp_path, monkeypatch):
     linux = Linux(tmp_path, monkeypatch, {DISK: [errno.EBUSY]})
     linux.process(100, "/usr/libexec/gnome-terminal-server")
