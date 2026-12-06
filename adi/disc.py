@@ -168,8 +168,10 @@ def _linux_layout(path, ioctl=None):
             if not (entry[1] >> 4) & DATA_TRACK:
                 audio += 1
         # struct cdrom_multisession: the last session's address, xa_flag, addr_format.
+        # A last session that starts past sector 0 means there's more than one. (Not
+        # xa_flag: Linux can set that for any Mode 2 disc, such as a PlayStation one.)
         multi = ioctl(fd, CDROMMULTISESSION, struct.pack("4xBB2x", 0, CDROM_LBA))
-        sessions = 2 if multi[4] else 1
+        sessions = 2 if struct.unpack_from("=i", multi)[0] > 0 else 1
     finally:
         os.close(fd)
     return Layout(last - first + 1, audio, sessions)

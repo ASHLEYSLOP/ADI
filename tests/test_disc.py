@@ -196,3 +196,9 @@ def test_linux_reads_which_tracks_are_audio(drive):
 def test_linux_sees_a_second_session(drive):
     ioctl = cdrom([(1, False), (2, True)], last_session=11_400)
     assert disc._linux_layout(drive, ioctl) == Layout(2, 1, 2)
+
+
+def test_linux_doesnt_take_a_mode_2_disc_for_more_than_one_session(drive):
+    # Linux can set xa_flag for any Mode 2 (XA) disc, such as a PlayStation one.
+    ioctl = cdrom([(1, True)], xa=True)
+    assert disc._linux_layout(drive, ioctl) == Layout(1, 0, 1)
