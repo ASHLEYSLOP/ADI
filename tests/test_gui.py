@@ -1,7 +1,11 @@
 """The window's handling of a worker's result, without opening a window."""
 
+import errno
 import os
 import queue
+import shutil
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -26,13 +30,50 @@ def result_folder(parent, name="GAME 2026-12-03 14-22", work="ADI-abc123"):
     return str(folder)
 
 
+class Window(gui.App):
+    """The window's logic without a window: it records what it would say and show."""
+
+    def __init__(self):  # no Tk
+        self.q = queue.Queue()
+        self.said: list[str] = []
+        self.shown: list[str] = []
+        self.busy, self.pending = False, []
+        self.job_gen, self.job_done = 1, False
+        self.placing = self.closing = self.quit = False
+
+    def say(self, text):
+        self.said.append(text)
+
+    def idle(self, text):
+        self.said.append(text)
+
+    def show_link(self, path):
+        self.shown.append(path)
+
+    def progress(self, fraction):
+        pass
+
+    def set_busy(self, busy, text=None):
+        pass
+
+    def hide_link(self):
+        pass
+
+    def _quit(self):
+        self.quit = True
+
+    def settle(self):
+        """Handles messages until a result being moved is in place."""
+        while self.placing:
+            self.handle(self.q.get(timeout=5))
+
+
 def finish(msg):
-    """Runs App.finish on a stand-in for the window; returns what it said and linked."""
-    said: list[str] = []
-    shown: list[str] = []
-    window = SimpleNamespace(idle=said.append, show_link=shown.append)
-    gui.App.finish(window, {"status": "complete", **msg})  # type: ignore[arg-type]  # a stand-in
-    return said, shown
+    """Runs the window's finish() on a result; returns what it said and linked."""
+    window = Window()
+    window.finish({"status": "complete", **msg})
+    window.settle()
+    return window.said, window.shown
 
 
 def test_a_finished_folder_goes_to_downloads(homes):
@@ -40,7 +81,7 @@ def test_a_finished_folder_goes_to_downloads(homes):
     path = result_folder(temp)
     said, shown = finish({"path": path, "name": os.path.basename(path)})
     assert shown == [str(downloads / "GAME 2026-12-03 14-22")]
-    assert said[0].startswith("Done!")
+    assert said[-1].startswith("Done!")
     assert (downloads / "GAME 2026-12-03 14-22" / "GAME.img").exists()
     assert os.listdir(temp) == []  # the emptied work folder is gone too
 
@@ -92,11 +133,10 @@ def test_place_refuses_a_name_that_leads_out_of_downloads(homes, tmp_path):
 
 
 def test_a_worker_crash_is_logged_with_its_traceback(caplog):
-    said: list[str] = []
-    window = SimpleNamespace(job_gen=1, job_done=False, idle=said.append)
+    window = Window()
     detail = 'Traceback (most recent call last):\n  File "worker.py"\nValueError: kaboom\n'
-    gui.App.handle(window, {"type": "error", "code": "crash", "detail": detail, "gen": 1})  # type: ignore[arg-type]  # a stand-in
-    assert said == [gui.TEXT["crash"]]
+    window.handle({"type": "error", "code": "crash", "detail": detail, "gen": 1})
+    assert window.said == [gui.TEXT["crash"]]
     assert "ValueError: kaboom" in caplog.text
 
 
@@ -105,15 +145,70 @@ def test_a_failed_disk_scan_is_logged(caplog, monkeypatch):
         raise OSError("diskutil went away")
 
     monkeypatch.setattr(gui.devices, "scan", scan)
-    q: queue.Queue[dict] = queue.Queue()
-    window = SimpleNamespace(
-        busy=False,
-        pending=[],
-        hide_link=lambda: None,
-        set_busy=lambda busy, text=None: None,
-        progress=lambda fraction: None,
-        q=q,
-    )
-    gui.App.on_click(window)  # type: ignore[arg-type]  # a stand-in
-    assert q.get(timeout=3)["scan"].targets == []
+    window = Window()
+    window.on_click()
+    assert window.q.get(timeout=3)["scan"].targets == []
     assert "diskutil went away" in caplog.text
+
+
+def test_moving_the_result_doesnt_freeze_the_window(homes, monkeypatch):
+    temp, _ = homes
+    path = result_folder(temp)
+    release = threading.Event()
+    real_place = gui.place
+
+    def slow_place(src, name):  # a big copy to another drive
+        release.wait(3)
+        return real_place(src, name)
+
+    monkeypatch.setattr(gui, "place", slow_place)
+    window = Window()
+    began = time.monotonic()
+    window.finish({"status": "complete", "path": path, "name": os.path.basename(path)})
+    assert time.monotonic() - began < 1  # finish() came back while the copy went on
+    release.set()
+    window.settle()
+    assert window.said[-1].startswith("Done!")
+
+
+def other_drive(monkeypatch, src):
+    """Makes renaming `src` fail the way it does when Downloads is on another drive."""
+    real_rename = os.rename
+
+    def rename(a, b):
+        if a == src:
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        real_rename(a, b)
+
+    monkeypatch.setattr(os, "rename", rename)
+
+
+def test_a_copy_to_another_drive_that_fails_leaves_nothing_behind(homes, monkeypatch):
+    temp, downloads = homes
+    path = result_folder(temp)
+    (temp / "ADI-abc123" / os.path.basename(path) / "About this image.txt").write_text("r")
+    other_drive(monkeypatch, path)
+    copied: list[str] = []
+    real_copyfile = shutil.copyfile
+
+    def copyfile(a, b, **kw):  # the drive fills up after the first file
+        if copied:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        copied.append(a)
+        return real_copyfile(a, b, **kw)
+
+    monkeypatch.setattr(shutil, "copyfile", copyfile)
+    said, shown = finish({"path": path, "name": os.path.basename(path)})
+    assert os.listdir(downloads) == []  # no half-copied folder that looks finished
+    assert sorted(os.listdir(path)) == ["About this image.txt", "GAME.img"]  # still whole
+    assert shown == [] and "some files couldn't be copied" in said[-1] and path in said[-1]
+
+
+def test_no_room_on_the_other_drive_copies_nothing(homes, monkeypatch):
+    temp, downloads = homes
+    path = result_folder(temp)
+    other_drive(monkeypatch, path)
+    monkeypatch.setattr(gui.shutil, "disk_usage", lambda p: SimpleNamespace(free=0))
+    said, shown = finish({"path": path, "name": os.path.basename(path)})
+    assert os.listdir(downloads) == [] and os.listdir(path) == ["GAME.img"]
+    assert "there isn't enough free space there" in said[-1]

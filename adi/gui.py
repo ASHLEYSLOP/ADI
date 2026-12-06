@@ -1,5 +1,6 @@
 """The window: one big Make Image button and a line of plain-English text under it."""
 
+import errno
 import json
 import logging
 import os
@@ -343,6 +344,8 @@ class App:
         self.launch = None
         self.pending = []
         self.result_path = None
+        self.placing = False  # moving a result into Downloads
+        self.closing = False  # close once that's done
         root.after(100, self.poll)
         if os.environ.get("ADI_DEV_AUTOCLICK") == "1":  # testing: press the button once
             root.after(1500, lambda: self.button.event_generate("<ButtonRelease-1>", x=20, y=20))
@@ -554,6 +557,9 @@ class App:
         if kind == "scan":
             self.on_scan(msg["scan"])
             return
+        if kind == "placed":
+            self.placed(msg)
+            return
         if msg.get("gen") != self.job_gen or self.job_done:
             return
         if kind == "connected":
@@ -589,56 +595,53 @@ class App:
             self.idle(TEXT["crash"])
 
     def finish(self, msg):
-        status = msg.get("status")
+        status, hint = msg.get("status"), msg.get("hint")
         try:
             src, name = check_result(msg.get("path"), msg.get("name"))
         except ValueError:
             log.exception("refused the worker's result")
             self.idle(TEXT["crash"])
             return
-        try:
-            dest, in_home = place(src, name)
-        except OSError as e:
-            log.exception("couldn't move %s into place", src)
+        # Moving it can mean copying gigabytes to another drive, so it's done off the
+        # window's own thread, which would otherwise freeze.
+        self.placing = True
+        self.say("Finishing up…")
+        self.progress(None)
+
+        def move():
+            try:
+                dest, in_home = place(src, name)
+            except OSError as e:
+                log.exception("couldn't move %s into place", src)
+                self.q.put({"type": "placed", "src": src, "error": why_not_placed(e)})
+                return
+            log.info("%s result put in %s", status, dest)
+            shutil.rmtree(os.path.dirname(src), ignore_errors=True)  # the emptied ADI-xxxx folder
+            self.q.put(
+                {"type": "placed", "status": status, "hint": hint, "dest": dest, "in_home": in_home}
+            )
+
+        threading.Thread(target=move, daemon=True).start()
+
+    def placed(self, msg):
+        self.placing = False
+        if msg.get("error"):
             self.idle(
                 f"I made the image but couldn't put it in your Downloads folder "
-                f"({e.strerror or e}). It's in {src}."
-            )
-            return
-        log.info("%s result put in %s", status, dest)
-        shutil.rmtree(os.path.dirname(src), ignore_errors=True)  # the emptied ADI-xxxx folder
-        where = (
-            "your Downloads folder"
-            if not in_home
-            else "the “Disk Images” folder in your home folder"
-        )
-        folder = os.path.basename(dest)
-        if status == "complete":
-            text = (
-                f"Done! Your image is in {where}, in “{folder}”.\n"
-                "You can take the disk out and put in the next one."
-            )
-        elif status == "partial":
-            text = (
-                f"Done, but part of this disk couldn't be read, so it may be damaged. "
-                f"I saved everything I could in {where}, in “{folder}”."
-            )
-        elif msg.get("hint") == "greaseweazle":
-            text = (
-                "Your Greaseweazle is connected, but I couldn't read a disk through it. "
-                "Check there's a disk in the floppy drive, and that the drive has power "
-                "and is plugged into the Greaseweazle."
+                f"({msg['error']}). It's in {msg['src']}. Copy it somewhere else soon: "
+                "that folder gets cleared out."
             )
         else:
-            text = (
-                "Sorry, I couldn't read this disk. You could try cleaning it gently, or "
-                f"trying another drive. I put a problem report in {where} in case "
-                "someone wants to look at it."
-            )
-        self.idle(text)
-        self.show_link(dest)
+            self.idle(result_text(msg["status"], msg["hint"], msg["dest"], msg["in_home"]))
+            self.show_link(msg["dest"])
+        if self.closing:
+            self._quit()
 
     def on_close(self):
+        if self.placing:  # stopping a copy halfway would only leave a mess
+            self.closing = True
+            self.say("Finishing up… I'll close as soon as your image is in place.")
+            return
         if self.busy and not self.job_done and self.launch:
             if not messagebox.askyesno(
                 APP_NAME, "The disk isn't finished yet. Stop and close?", icon="warning"
@@ -658,6 +661,34 @@ class App:
 
     def run(self):
         self.root.mainloop()
+
+
+def result_text(status, hint, dest, in_home):
+    where = (
+        "your Downloads folder" if not in_home else "the “Disk Images” folder in your home folder"
+    )
+    folder = os.path.basename(dest)
+    if status == "complete":
+        return (
+            f"Done! Your image is in {where}, in “{folder}”.\n"
+            "You can take the disk out and put in the next one."
+        )
+    if status == "partial":
+        return (
+            f"Done, but part of this disk couldn't be read, so it may be damaged. "
+            f"I saved everything I could in {where}, in “{folder}”."
+        )
+    if hint == "greaseweazle":
+        return (
+            "Your Greaseweazle is connected, but I couldn't read a disk through it. "
+            "Check there's a disk in the floppy drive, and that the drive has power "
+            "and is plugged into the Greaseweazle."
+        )
+    return (
+        "Sorry, I couldn't read this disk. You could try cleaning it gently, or "
+        f"trying another drive. I put a problem report in {where} in case "
+        "someone wants to look at it."
+    )
 
 
 def is_plain_name(name):
@@ -704,12 +735,57 @@ def place(src, name):
             while os.path.exists(dest):
                 dest = os.path.join(parent, f"{name} ({n})")
                 n += 1
-            shutil.move(src, dest)
+            move_folder(src, dest)
             return dest, i > 0
         except PermissionError as e:
             last_error = e
     assert last_error is not None  # both places refused
     raise last_error
+
+
+def move_folder(src, dest):
+    """Moves a folder so that `dest` either appears whole or not at all.
+
+    On the same drive that's a rename. Across drives it's a copy: first a check that
+    there's room, then a copy under a hidden name, renamed only once it's complete,
+    and the original deleted only after that. A copy that fails is removed.
+    """
+    try:
+        os.rename(src, dest)
+        return
+    except PermissionError:
+        raise
+    except OSError as e:  # another drive (EXDEV), or a filesystem that can't rename
+        log.info("copying %s, as it can't be renamed: %s", src, e)
+    parent = os.path.dirname(dest)
+    needed = folder_size(src)
+    if shutil.disk_usage(parent).free < needed:
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), parent)
+    partial = os.path.join(parent, f".{os.path.basename(dest)}.partial")
+    try:
+        shutil.copytree(src, partial)
+        os.rename(partial, dest)
+    except BaseException:
+        shutil.rmtree(partial, ignore_errors=True)
+        raise
+    shutil.rmtree(src, ignore_errors=True)
+
+
+def folder_size(path):
+    return sum(
+        os.path.getsize(os.path.join(dirpath, f))
+        for dirpath, _, files in os.walk(path)
+        for f in files
+    )
+
+
+def why_not_placed(error):
+    """A few plain words for why moving the result failed."""
+    if isinstance(error, shutil.Error):  # copytree lists every file that failed
+        return "some files couldn't be copied"
+    if error.errno == errno.ENOSPC:
+        return "there isn't enough free space there"
+    return error.strerror or type(error).__name__
 
 
 def run():
