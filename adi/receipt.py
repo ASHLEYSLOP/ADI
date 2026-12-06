@@ -61,9 +61,9 @@ def field(name, text):
 
 def write_receipt(folder, info, on_progress=None):
     """`info` keys: target, status, method, description, bad_bytes, started, finished,
-    os, attempts (list of (title, status, note, stopped)), problem (bool), and if ADI
-    was stopped, stopped (a STOPPED key), error (for "error") and missing (what the
-    image lacks, or "")."""
+    os, attempts (list of (title, status, note, how it ended: "" or
+    "stopped")), problem (bool), missing (what the image lacks, in words, or ""),
+    and if ADI was stopped, stopped (a STOPPED key) and error (for "error")."""
     files = list_files(folder)
     total = sum(os.path.getsize(full) for _, full in files) or 1
     done = [0]
@@ -99,6 +99,8 @@ def write_receipt(folder, info, on_progress=None):
         if info.get("stopped"):
             lines += field("Result:", STOPPED[info["stopped"]].format(error=info.get("error")))
             lines += field("Missing:", info.get("missing") or unread(info, t))
+        elif info["status"] == Status.PARTIAL and info.get("missing"):
+            lines += field("Result:", f"INCOMPLETE. {info['missing']}")
         elif info["status"] == Status.COMPLETE and t.kind == "flux":
             # A flux image is the raw magnetic signal. Nothing has turned it into sectors
             # yet, so nothing says the data on it can be read.
@@ -118,8 +120,9 @@ def write_receipt(folder, info, on_progress=None):
                 " could not be read; those parts are filled with zeros."
             )
     lines += ["", "Methods tried, in order:"]
-    for i, (title, status, note, *stopped) in enumerate(info["attempts"], 1):
-        if stopped and stopped[0]:
+    for i, (title, status, note, *how) in enumerate(info["attempts"], 1):
+        ended = how[0] if how else ""
+        if ended == "stopped":
             word = (
                 "stopped partway" if status == Status.PARTIAL else "stopped before it read anything"
             )

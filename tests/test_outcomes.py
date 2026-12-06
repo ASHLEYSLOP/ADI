@@ -15,8 +15,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from adi import methods, worker
+from adi import disc, methods, worker
 from adi.common import APP_NAME, VERSION, Cancelled, DiskGone, Target, UserError
+from adi.disc import Layout
 from adi.methods import (
     Cdrdao,
     DdCopy,
@@ -29,7 +30,8 @@ from adi.methods import (
     RescueCopy,
 )
 from adi.receipt import RECEIPT_NAME, write_receipt
-from adi.worker import Job, finalize, needed_space, orchestrate, run_job
+from adi.worker import Job, best_of, finalize, needed_space, orchestrate, run_job
+from tests.test_disc import MIXED_MODE_CUE
 from tests.test_rescue import FakeDevice, make
 from tests.test_worker import FakeLink
 
@@ -863,3 +865,77 @@ def test_an_error_before_anything_was_read_keeps_nothing(worker_env, monkeypatch
     with pytest.raises(RuntimeError):
         run_job(ZIP, FakeLink(), ARGS)
     assert not work.exists()
+
+
+class DataCopy(Writes):
+    data_track_only = True  # like ADI's copier, hdiutil, ddrescue and dd on a CD
+
+
+class FakeRedumper(Scripted):
+    """Leaves a BIN/CUE whose .cue is `cue`."""
+
+    def __init__(self, result, cue):
+        super().__init__("redumper", result)
+        self.cue = cue
+
+    def run(self, job, out):
+        with open(os.path.join(out, "GAME.cue"), "w", encoding="utf-8") as f:
+            f.write(self.cue)
+        with open(os.path.join(out, "GAME (Track 1).bin"), "wb") as f:
+            f.write(b"raw")
+        return super().run(job, out)
+
+
+CD = Target(kind="optical", id="disk4", name="CD or DVD", label="GAME", size=1_000_000)
+
+
+def flat(text):
+    return " ".join(text.split())
+
+
+def test_a_dump_with_every_track_stays_the_main_image(worker_env, monkeypatch):
+    # A clean copy of only the data track used to win over redumper's dump with the
+    # audio tracks, and be called COMPLETE.
+    work, _, _ = worker_env
+    chain = [
+        FakeRedumper(Outcome("partial", bad_bytes=4096), MIXED_MODE_CUE),
+        DataCopy("copier", Outcome("complete")),
+    ]
+    monkeypatch.setattr(worker, "chain_for", lambda target: chain)
+    result = run_job(CD, FakeLink(), ARGS)
+    assert result["status"] == "partial" and result["name"].endswith(" INCOMPLETE")
+    folder = work / result["name"]
+    assert "GAME.cue" in os.listdir(folder)
+    assert os.listdir(folder / "Other attempts") == ["copier"]
+    assert "Made with:     redumper" in receipt_of(work, result)
+
+
+def test_a_data_track_copy_says_what_it_lacks_when_the_disc_has_more(worker_env, monkeypatch):
+    work, _, _ = worker_env
+    monkeypatch.setattr(disc, "read_layout", lambda target: Layout(12, 11, 1))
+    chain = [Scripted("redumper", Outcome("failed")), DataCopy("copier", Outcome("complete"))]
+    monkeypatch.setattr(worker, "chain_for", lambda target: chain)
+    result = run_job(CD, FakeLink(), ARGS)
+    assert result["status"] == "partial" and result["name"].endswith(" INCOMPLETE")
+    receipt = flat(receipt_of(work, result))
+    assert (
+        "Result: INCOMPLETE. The disc also has 11 audio tracks, which this copy doesn't" in receipt
+    )
+
+
+@pytest.mark.parametrize("layout", [Layout(1, 0, 1), None])  # data only, or nothing says
+def test_a_data_track_copy_is_complete_when_nothing_says_the_disc_has_more(
+    worker_env, monkeypatch, layout
+):
+    work, _, _ = worker_env
+    monkeypatch.setattr(disc, "read_layout", lambda target: layout)
+    chain = [Scripted("redumper", Outcome("failed")), DataCopy("copier", Outcome("complete"))]
+    monkeypatch.setattr(worker, "chain_for", lambda target: chain)
+    result = run_job(CD, FakeLink(), ARGS)
+    assert result["status"] == "complete" and "INCOMPLETE" not in result["name"]
+
+
+def test_a_copy_with_every_track_outranks_a_cleaner_data_track_copy():
+    full, data = Outcome("partial", bad_bytes=4096), Outcome("partial", bad_bytes=0)
+    data.data_only = True
+    assert best_of([data, full]) is full

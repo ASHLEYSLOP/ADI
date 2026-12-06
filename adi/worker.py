@@ -20,7 +20,7 @@ import threading
 import time
 import traceback
 
-from adi import devices, logs
+from adi import devices, disc, logs
 from adi.common import (
     APP_NAME,
     IS_WIN,
@@ -31,12 +31,13 @@ from adi.common import (
     Target,
     UserError,
     default_base,
+    human_size,
     os_description,
     safe_name,
     stamp,
     work_parent,
 )
-from adi.methods import Outcome, chain_for
+from adi.methods import UNKNOWN_AMOUNT, Outcome, chain_for
 from adi.receipt import RECEIPT_NAME, write_receipt
 
 log = logging.getLogger(__name__)
@@ -88,6 +89,25 @@ class Job:
         self.logs = os.path.join(work, "_logs")
         os.makedirs(self.logs, exist_ok=True)
         self._last = (None, 0.0)
+        self._system_layout: disc.Layout | None | bool = False  # False: not asked yet
+
+    def beyond_data_track(self):
+        """What a CD has beyond its data track, in words, or "" if nothing or unknown.
+
+        From a .cue an earlier method (redumper) made, or else from the system."""
+        for a in self.attempts:
+            if not a.dir or not os.path.isdir(a.dir):
+                continue
+            for name in sorted(os.listdir(a.dir)):
+                if name.endswith(".cue"):
+                    with open(os.path.join(a.dir, name), encoding="utf-8", errors="replace") as f:
+                        layout = disc.from_cue(f.read())
+                    if layout:
+                        return disc.missing_from_data_copy(layout)
+        if self._system_layout is False:
+            self._system_layout = disc.read_layout(self.target)
+            log.info("the system says the disc's layout is %s", self._system_layout)
+        return disc.missing_from_data_copy(self._system_layout or None)
 
     def cancelled(self):
         return self.link.cancel.is_set()
@@ -138,6 +158,8 @@ def orchestrate(job, methods):
         except Exception as e:
             log.exception("%s crashed", method.id)
             outcome = Outcome(Status.FAILED, note=f"{type(e).__name__}: {e}")
+        if method.data_only(job.target) and outcome.status != Status.FAILED:
+            judge_data_copy(job, outcome)
         record(job, method, out_dir, outcome)
         if outcome.status == Status.COMPLETE:
             return outcome, job.attempts
@@ -158,9 +180,28 @@ def record(job, method, out_dir, outcome):
 
 
 def best_of(attempts):
-    """The partial copy with the least unread, or None. The first wins a tie."""
+    """The best partial copy, or None: one with every track the disc has over one
+    without, then the one with the least unread. The first wins a tie."""
     partial = [a for a in attempts if a.status == Status.PARTIAL]
-    return min(partial, key=lambda a: a.bad_bytes) if partial else None
+    return min(partial, key=lambda a: (a.data_only, a.bad_bytes)) if partial else None
+
+
+def judge_data_copy(job, outcome):
+    """A copy of a CD's data track is complete only if the disc has nothing else on it,
+    as far as anything says. Otherwise it's incomplete, and says what it lacks."""
+    beyond = job.beyond_data_track()
+    if not beyond:
+        return
+    outcome.data_only = True
+    if outcome.status == Status.COMPLETE:
+        outcome.status, outcome.bad_bytes = Status.PARTIAL, UNKNOWN_AMOUNT
+        outcome.missing = beyond
+    else:
+        size = human_size(outcome.bad_bytes) or "some"
+        outcome.missing = (
+            f"{beyond} About {size} of its data track couldn't be read either; "
+            "those parts are filled with zeros."
+        )
 
 
 # What a receipt says is missing when the method that was stopped couldn't tell.
@@ -222,10 +263,10 @@ def finalize(job, best, attempts, started, stopped=None, error=None):
         "started": started,
         "finished": datetime.datetime.now(),
         "os": os_description(),
-        "attempts": [(a.method.title, a.status, a.note, a.stopped) for a in attempts],
+        "attempts": [(a.method.title, a.status, a.note, ended(a)) for a in attempts],
         "stopped": stopped,
         "error": f"{type(error).__name__}: {error}" if error else "",
-        "missing": (best.missing or UNKNOWN_MISSING) if best and best.stopped else "",
+        "missing": missing(best),
     }
     write_receipt(
         final, info, on_progress=lambda f: job.send_status(f"Finishing up… {int(f * 100)}%", f)
@@ -261,6 +302,18 @@ def finish_after_error(job, best, attempts, started, stopped, error):
         except OSError:
             pass
         return best.status, final, name
+
+
+def ended(outcome):
+    """How a method's attempt ended, for the receipt, if not simply by finishing."""
+    return "stopped" if outcome.stopped else ""
+
+
+def missing(best):
+    """What the main image lacks, in words, if a method said; "" to leave it to the receipt."""
+    if best is None:
+        return ""
+    return best.missing or (UNKNOWN_MISSING if best.stopped else "")
 
 
 def make_work_dir(requested_parent):

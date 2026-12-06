@@ -50,8 +50,9 @@ class Outcome:
         self.note = note  # short technical detail for the receipt
         self.bad_bytes = bad_bytes  # unreadable bytes, for picking the best partial copy
         self.description = description
-        self.missing = missing  # for a method that was stopped: what it hadn't read, in words
+        self.missing = missing  # what this copy lacks, in words, when that's known
         self.stopped = False  # the method was stopped partway (Stop, or the disk went away)
+        self.data_only = False  # a CD copy without the audio tracks or sessions it has
         self.dir = None
         self.method = None
 
@@ -59,9 +60,17 @@ class Outcome:
 class Method:
     id = "method"
     title = "method"
+    # True for a method that reads a CD the way the system hands it out: its data
+    # track only. That's all of a data-only CD or a DVD, but not of one with audio
+    # tracks or more sessions (see disc.py).
+    data_track_only = False
 
     def available(self, target):
         return True
+
+    def data_only(self, target):
+        """True if this method's copy of `target` can hold only a CD's data track."""
+        return self.data_track_only and target.kind == "optical"
 
     def run(self, job, out):
         raise NotImplementedError
@@ -440,6 +449,8 @@ class Redumper(Method):
 class RescueCopy(Method):
     """Reads every sector straight off the device, retrying bad ones."""
 
+    data_track_only = True
+
     def __init__(self, variant="primary"):
         self.variant = variant
         self.id = "rescue" if variant == "primary" else "rescue-alt"
@@ -537,6 +548,7 @@ class RescueCopy(Method):
 class HdiutilCopy(Method):
     id = "hdiutil"
     title = "macOS hdiutil"
+    data_track_only = True
 
     def available(self, target):
         return (
@@ -616,6 +628,7 @@ class Cdrdao(Method):
 class Ddrescue(Method):
     id = "ddrescue"
     title = "GNU ddrescue"
+    data_track_only = True
 
     def available(self, target):
         return IS_LINUX and shutil.which("ddrescue") is not None
@@ -667,6 +680,7 @@ def _ddrescue_bad_bytes(mapfile):
 class DdCopy(Method):
     id = "dd"
     title = "dd"
+    data_track_only = True
 
     def available(self, target):
         return IS_LINUX and shutil.which("dd") is not None

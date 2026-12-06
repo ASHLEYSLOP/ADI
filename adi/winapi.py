@@ -33,6 +33,8 @@ IOCTL_DISK_GET_DRIVE_GEOMETRY = 0x00070000
 IOCTL_DISK_GET_DRIVE_GEOMETRY_EX = 0x000700A0
 IOCTL_DISK_GET_LENGTH_INFO = 0x0007405C
 IOCTL_CDROM_GET_DRIVE_GEOMETRY = 0x0002404C
+IOCTL_CDROM_READ_TOC = 0x00024000
+IOCTL_CDROM_GET_LAST_SESSION = 0x00024038
 IOCTL_STORAGE_CHECK_VERIFY2 = 0x002D0800
 IOCTL_STORAGE_GET_DEVICE_NUMBER = 0x002D1080
 IOCTL_STORAGE_QUERY_PROPERTY = 0x002D1400
@@ -319,6 +321,29 @@ class RawWinDevice:
         if self.h:
             k32.CloseHandle(self.h)
             self.h = None
+
+
+def read_toc(letter):
+    """The CD's table of contents, as a CDROM_TOC (4 + 100 * 8 bytes), or None."""
+    h = open_handle("\\\\.\\" + letter, GENERIC_READ)
+    if not h:
+        return None
+    try:
+        return ioctl(h, IOCTL_CDROM_READ_TOC, outsize=804)
+    finally:
+        k32.CloseHandle(h)
+
+
+def sessions(letter):
+    """The CD's first and last complete session numbers, or None."""
+    h = open_handle("\\\\.\\" + letter, GENERIC_READ)
+    if not h:
+        return None
+    try:
+        out = ioctl(h, IOCTL_CDROM_GET_LAST_SESSION, outsize=12)  # CDROM_TOC_SESSION_DATA
+        return (out[2], out[3]) if out and len(out) >= 4 else None
+    finally:
+        k32.CloseHandle(h)
 
 
 def eject(letter):
