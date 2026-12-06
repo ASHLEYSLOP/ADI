@@ -80,16 +80,24 @@ def from_toc(toc, first_session=1, last_session=1):
     return Layout(last - first + 1, audio, max(1, last_session - first_session + 1))
 
 
+DRIVE = re.compile(r"^\s*Vendor\s+Product", re.M)  # each drive's part of drutil status
+
+
 def from_drutil(text, disk_id):
-    """The layout from macOS's `drutil status`, if it's about the drive with `disk_id`.
+    """The layout from macOS's `drutil status`, from the part about the drive with the
+    disc `disk_id`. It covers every drive, one after another.
 
     It counts tracks and sessions but doesn't say which tracks are audio."""
-    name = re.search(r"Name:\s*/dev/(\w+)", text)
-    tracks = re.search(r"Tracks:\s*(\d+)", text)
-    sessions = re.search(r"Sessions:\s*(\d+)", text)
-    if not (name and tracks and sessions) or name.group(1) != disk_id:
-        return None
-    return Layout(int(tracks.group(1)), UNKNOWN, int(sessions.group(1)))
+    for drive in DRIVE.split(text):
+        name = re.search(r"Name:\s*/dev/(\w+)", drive)
+        if not name or name.group(1) != disk_id:
+            continue
+        tracks = re.search(r"Tracks:\s*(\d+)", drive)
+        sessions = re.search(r"Sessions:\s*(\d+)", drive)
+        if not (tracks and sessions):
+            return None
+        return Layout(int(tracks.group(1)), UNKNOWN, int(sessions.group(1)))
+    return None
 
 
 def read_layout(target):

@@ -74,6 +74,22 @@ def test_drutil_counts_the_tracks_in_the_right_drive():
     assert disc.from_drutil(DRUTIL, "disk5") is None  # another drive
 
 
+# Two drives: one with a blank disc, which has no /dev name, then the one with the CD.
+TWO_DRIVES = """ Vendor   Product           Rev
+ PIONEER  BD-RW   BDR-XD07  1.01
+
+           Type: DVD-R                Name:
+       Sessions: 2                  Tracks: 3
+""" + DRUTIL.replace("Tracks: 12", "Tracks: 1")
+
+
+def test_drutil_counts_only_the_tracks_in_the_drive_with_the_disc():
+    assert disc.from_drutil(TWO_DRIVES, "disk4") == Layout(1, UNKNOWN, 1)
+    assert disc.from_drutil(DRUTIL + DRUTIL.replace("disk4", "disk5"), "disk5") == Layout(
+        12, UNKNOWN, 1
+    )
+
+
 @pytest.mark.parametrize(
     "layout, words",
     [

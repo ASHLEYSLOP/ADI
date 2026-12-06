@@ -63,6 +63,10 @@ Use a game CD that also has CD audio tracks.
 - [ ] If you have one, read an Enhanced CD (a music CD with a data part) with
       `ADI_DEV_FAIL=redumper`. Its receipt should say "The disc has more than one
       session".
+- [ ] On a Mac with two CD or DVD drives (an external one too), put a disc in each
+      and read the CD with audio tracks from the second drive, with
+      `ADI_DEV_FAIL=redumper`. The receipt should give that disc's tracks, not the
+      other's. Keep the output of `drutil status`: ADI's tests assume its layout.
 
 ## redumper's error lines
 
