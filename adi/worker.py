@@ -25,6 +25,7 @@ from adi.common import (
     IS_WIN,
     Cancelled,
     DiskGone,
+    Status,
     Target,
     UserError,
     default_base,
@@ -129,24 +130,26 @@ def orchestrate(job, methods):
             log.exception("%s crashed", method.id)
             from adi.methods import Outcome
 
-            outcome = Outcome("failed", note=f"{type(e).__name__}: {e}")
+            outcome = Outcome(Status.FAILED, note=f"{type(e).__name__}: {e}")
         log.info(
             "%s: %s, %s bad bytes. %s", method.id, outcome.status, outcome.bad_bytes, outcome.note
         )
         outcome.dir, outcome.method = out_dir, method
         attempts.append(outcome)
-        if outcome.status == "complete":
+        if outcome.status == Status.COMPLETE:
             return outcome, attempts
-        if outcome.status == "partial" and (best is None or outcome.bad_bytes < best.bad_bytes):
+        if outcome.status == Status.PARTIAL and (
+            best is None or outcome.bad_bytes < best.bad_bytes
+        ):
             best = outcome
     return best, attempts
 
 
 def finalize(job, best, attempts, started):
     """Builds the finished folder (or a problem report) inside the work folder."""
-    status = best.status if best else "failed"
+    status = best.status if best else Status.FAILED
     if best:
-        name = f"{job.base} {stamp(started)}" + (" INCOMPLETE" if status == "partial" else "")
+        name = f"{job.base} {stamp(started)}" + (" INCOMPLETE" if status == Status.PARTIAL else "")
     else:
         name = f"Problem report {stamp(started)}"
     final = os.path.join(job.work, name)
@@ -156,7 +159,7 @@ def finalize(job, best, attempts, started):
         for entry in os.listdir(best.dir):
             shutil.move(os.path.join(best.dir, entry), final)
         for other in attempts:
-            if other is not best and other.status == "partial":
+            if other is not best and other.status == Status.PARTIAL:
                 os.makedirs(os.path.join(final, "Other attempts"), exist_ok=True)
                 shutil.move(other.dir, os.path.join(final, "Other attempts", other.method.title))
     else:

@@ -23,6 +23,7 @@ from adi.common import (
     IS_MAC,
     IS_WIN,
     VERSION,
+    Status,
     downloads_dir,
     flush_to_disk,
     human_size,
@@ -671,12 +672,12 @@ def result_text(status, hint, dest, in_home):
         "your Downloads folder" if not in_home else "the “Disk Images” folder in your home folder"
     )
     folder = os.path.basename(dest)
-    if status == "complete":
+    if status == Status.COMPLETE:
         return (
             f"Done! Your image is in {where}, in “{folder}”.\n"
             "You can take the disk out and put in the next one."
         )
-    if status == "partial":
+    if status == Status.PARTIAL:
         return (
             f"Done, but part of this disk couldn't be read, so it may be damaged. "
             f"I saved everything I could in {where}, in “{folder}”."

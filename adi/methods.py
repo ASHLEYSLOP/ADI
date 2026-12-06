@@ -1,8 +1,8 @@
 """The ways ADI can read a disk, and the order it tries them in.
 
-Each method writes into its own folder and returns an Outcome: "complete",
-"partial" (some sectors unreadable) or "failed". The worker tries them in order
-and stops at the first complete one.
+Each method writes into its own folder and returns an Outcome whose status is a
+common.Status: complete, partial (some sectors unreadable) or failed. The worker
+tries them in order and stops at the first complete one.
 """
 
 import io
@@ -24,6 +24,7 @@ from adi.common import (
     IS_WIN,
     NO_WINDOW,
     Cancelled,
+    Status,
     find_redumper,
     redumper_root,
     redumper_version,
@@ -42,7 +43,7 @@ UNKNOWN_AMOUNT = 1 << 30
 
 class Outcome:
     def __init__(self, status, note="", bad_bytes=0, description=""):
-        self.status = status  # "complete", "partial" or "failed"
+        self.status = status  # a Status
         self.note = note  # short technical detail for the receipt
         self.bad_bytes = bad_bytes  # unreadable bytes, for picking the best partial copy
         self.description = description
@@ -299,7 +300,7 @@ class Redumper(Method):
             quiet_limit=self.quiet_limit,
         )
         if rc == 0 and self._has_image(out, base):
-            return Outcome("complete", description=self._describe(out, base))
+            return Outcome(Status.COMPLETE, description=self._describe(out, base))
         note = last_lines(log, 2, r"error|warning")
 
         if self._has_dump(out, base):
@@ -315,7 +316,7 @@ class Redumper(Method):
             )
             rc = run_tool(job, [exe, "split", *image], job.log_path("redumper-split"), cwd=out)
             if rc == 0 and self._has_image(out, base):
-                return Outcome("complete", description=self._describe(out, base))
+                return Outcome(Status.COMPLETE, description=self._describe(out, base))
             run_tool(
                 job,
                 [exe, "split", "--force-split", *image],
@@ -325,13 +326,13 @@ class Redumper(Method):
             if self._has_image(out, base):
                 bad = self._error_bytes(log) or 2352
                 return Outcome(
-                    "partial",
+                    Status.PARTIAL,
                     bad_bytes=bad,
                     note=note,
                     description=self._describe(out, base)
                     + "; some sectors had read errors (split with --force-split)",
                 )
-        return Outcome("failed", note=note or f"redumper exited with code {rc}")
+        return Outcome(Status.FAILED, note=note or f"redumper exited with code {rc}")
 
     def _prepare(self, work):
         return prepare_redumper(work)
@@ -446,18 +447,18 @@ class RescueCopy(Method):
         )
         if result.nothing_read:
             os.remove(image)
-            return Outcome("failed", note=f"no sector of {path} could be read")
+            return Outcome(Status.FAILED, note=f"no sector of {path} could be read")
         if result.bad:
             write_bad_sector_map(
                 os.path.join(out, job.base + " unreadable sectors.txt"), result, path
             )
             return Outcome(
-                "partial",
+                Status.PARTIAL,
                 bad_bytes=result.bad_bytes,
                 description=desc,
                 note=f"{len(result.bad):,} unreadable sectors, filled with zeros",
             )
-        return Outcome("complete", description=desc)
+        return Outcome(Status.COMPLETE, description=desc)
 
 
 # ---------------------------------------------------------------- macOS: hdiutil
@@ -498,11 +499,12 @@ class HdiutilCopy(Method):
             ext = ".iso" if job.target.kind == "optical" else ".img"
             os.replace(cdr, stem + ext)
             return Outcome(
-                "complete", description="raw sector image made with macOS hdiutil (UDTO format)"
+                Status.COMPLETE,
+                description="raw sector image made with macOS hdiutil (UDTO format)",
             )
         if os.path.exists(cdr):
             os.remove(cdr)
-        return Outcome("failed", note=last_lines(log, 2) or f"hdiutil exited with code {rc}")
+        return Outcome(Status.FAILED, note=last_lines(log, 2) or f"hdiutil exited with code {rc}")
 
 
 # ---------------------------------------------------------------- Linux tools
@@ -535,9 +537,9 @@ class Cdrdao(Method):
         if rc == 0 and os.path.exists(stem + ".bin"):
             if shutil.which("toc2cue"):
                 run_tool(job, ["toc2cue", stem + ".toc", stem + ".cue"], job.log_path("toc2cue"))
-            return Outcome("complete", description="BIN/TOC made with cdrdao (raw mode)")
+            return Outcome(Status.COMPLETE, description="BIN/TOC made with cdrdao (raw mode)")
         return Outcome(
-            "failed", note=last_lines(log, 2, r"error") or f"cdrdao exited with code {rc}"
+            Status.FAILED, note=last_lines(log, 2, r"error") or f"cdrdao exited with code {rc}"
         )
 
 
@@ -560,15 +562,15 @@ class Ddrescue(Method):
         )
         bad = _ddrescue_bad_bytes(mapfile)
         if rc == 0 and os.path.exists(image) and bad == 0:
-            return Outcome("complete", description="raw sector image made with GNU ddrescue")
+            return Outcome(Status.COMPLETE, description="raw sector image made with GNU ddrescue")
         if os.path.exists(image) and os.path.getsize(image) > 0 and bad is not None:
             return Outcome(
-                "partial",
+                Status.PARTIAL,
                 bad_bytes=bad or 1,
                 description="raw sector image made with GNU ddrescue",
                 note=f"{bad:,} bytes unreadable (see the map file)",
             )
-        return Outcome("failed", note=f"ddrescue exited with code {rc}")
+        return Outcome(Status.FAILED, note=f"ddrescue exited with code {rc}")
 
 
 def _ddrescue_bad_bytes(mapfile):
@@ -616,11 +618,11 @@ class DdCopy(Method):
         except OSError:
             pass
         if not os.path.exists(image) or os.path.getsize(image) == 0:
-            return Outcome("failed", note=last_lines(log, 2) or f"dd exited with code {rc}")
+            return Outcome(Status.FAILED, note=last_lines(log, 2) or f"dd exited with code {rc}")
         if rc == 0 and errors == 0:
-            return Outcome("complete", description="raw sector image made with dd")
+            return Outcome(Status.COMPLETE, description="raw sector image made with dd")
         return Outcome(
-            "partial",
+            Status.PARTIAL,
             bad_bytes=max(errors, 1) * (2048 if optical else 512),
             description="raw sector image made with dd (conv=noerror,sync)",
             note=f"{errors} read errors, filled with zeros",
@@ -697,7 +699,7 @@ class GreaseweazleRead(Method):
         if versions:
             desc += f" ({versions})"
         if rc == 0 and os.path.exists(scp) and os.path.getsize(scp) > 0:
-            return Outcome("complete", description=desc)
+            return Outcome(Status.COMPLETE, description=desc)
         if os.path.exists(scp) and os.path.getsize(scp) > 0:
-            return Outcome("partial", bad_bytes=UNKNOWN_AMOUNT, description=desc, note=note)
-        return Outcome("failed", note=note or f"gw exited with code {rc}")
+            return Outcome(Status.PARTIAL, bad_bytes=UNKNOWN_AMOUNT, description=desc, note=note)
+        return Outcome(Status.FAILED, note=note or f"gw exited with code {rc}")

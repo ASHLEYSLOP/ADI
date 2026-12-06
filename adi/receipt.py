@@ -4,7 +4,7 @@ import hashlib
 import os
 import zlib
 
-from adi.common import APP_NAME, VERSION, flush_to_disk, human_size
+from adi.common import APP_NAME, VERSION, Status, flush_to_disk, human_size
 
 RECEIPT_NAME = "About this image.txt"
 
@@ -72,14 +72,14 @@ def write_receipt(folder, info, on_progress=None):
     if not info.get("problem"):
         lines.append(f"Made with:     {info['method']}")
         lines.append(f"Image type:    {info['description']}")
-        if info["status"] == "complete" and t.kind == "flux":
+        if info["status"] == Status.COMPLETE and t.kind == "flux":
             # A flux image is the raw magnetic signal. Nothing has turned it into sectors
             # yet, so nothing says the data on it can be read.
             lines.append("Result:        COMPLETE. Flux was captured on every track. It hasn't")
             lines.append(
                 "               been decoded, so whether its data is readable isn't known."
             )
-        elif info["status"] == "complete":
+        elif info["status"] == Status.COMPLETE:
             lines.append("Result:        COMPLETE. Every part of the disk was read.")
         elif t.kind == "flux":  # nothing is filled with zeros, and how much is missing isn't known
             lines.append(
@@ -92,7 +92,11 @@ def write_receipt(folder, info, on_progress=None):
             )
     lines += ["", "Methods tried, in order:"]
     for i, (title, status, note) in enumerate(info["attempts"], 1):
-        word = {"complete": "worked", "partial": "partly worked", "failed": "failed"}[status]
+        word = {
+            Status.COMPLETE: "worked",
+            Status.PARTIAL: "partly worked",
+            Status.FAILED: "failed",
+        }[status]
         lines.append(f"  {i}. {title}: {word}" + (f" ({note})" if note else ""))
     if any(rel.startswith("Other attempts") for rel, _, _ in hashed):
         lines += [

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import asdict, dataclass, field
+from enum import StrEnum
 
 from adi import __version__
 
@@ -22,6 +23,15 @@ IS_LINUX = sys.platform.startswith("linux")
 
 # Keeps console tools from flashing a black window on Windows.
 NO_WINDOW = 0x08000000 if IS_WIN else 0
+
+
+class Status(StrEnum):
+    """How a reading method, or a whole job, turned out. Each is also a plain string,
+    which is how it travels to the window."""
+
+    COMPLETE = "complete"  # every sector read
+    PARTIAL = "partial"  # some sectors unreadable; the rest were saved
+    FAILED = "failed"  # nothing usable
 
 
 class Cancelled(Exception):
