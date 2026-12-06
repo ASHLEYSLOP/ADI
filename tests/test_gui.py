@@ -458,6 +458,17 @@ def test_the_40_track_box_appears_when_a_greaseweazle_is_plugged_in_later(monkey
     assert window.forty_shown and again == [window.look_again_for_greaseweazles]
 
 
+def test_the_40_track_box_cant_be_changed_during_a_job():
+    window, states = Window(), []
+    window.button = cast(gui.BigButton, SimpleNamespace(set=lambda text, enabled: None))
+    window.forty_box = cast(
+        tk.Checkbutton, SimpleNamespace(configure=lambda state: states.append(state))
+    )
+    gui.App.set_busy(window, True)
+    gui.App.set_busy(window, False)
+    assert states == ["disabled", "normal"]
+
+
 def test_the_40_track_box_isnt_looked_for_during_a_job(monkeypatch):
     window = Window()
     window.busy, window.forty_shown = True, True

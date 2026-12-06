@@ -65,8 +65,10 @@ time.sleep(30)
 
 # ADI's real --gw role, running a stand-in for gw's read: like gw, on Ctrl-C it writes
 # the tracks read so far to the .scp and exits 1. Run as: python -c FAKE_GW --gw LOG ... SCP
+# While "reading" it runs `wait`: Python that takes an interrupt at once, or a call that
+# blocks the way gw's serial read with no timeout does.
 FAKE_GW = """
-import sys, time
+import os, sys, time
 sys.path.insert(0, {root!r})
 import greaseweazle.cli
 from adi import main
@@ -75,8 +77,7 @@ def read():
     scp = sys.argv[-1]
     print("T0.0: Raw Flux (3 revs)", flush=True)
     try:
-        for _ in range({tenths}):
-            time.sleep(0.1)
+        {wait}
     except KeyboardInterrupt:
         open(scp, "wb").write(b"SCP partial")
         return 1
@@ -90,7 +91,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def fake_gw(seconds):
-    return tool(FAKE_GW.format(root=ROOT, tenths=seconds * 10))
+    """A gw that reads for `seconds`, in Python, so it can be stopped at any time."""
+    return tool(FAKE_GW.format(root=ROOT, wait=f"[time.sleep(0.1) for _ in range({seconds * 10})]"))
+
+
+def blocked_gw():
+    """A gw stuck waiting on its device, inside a call that never returns."""
+    return tool(FAKE_GW.format(root=ROOT, wait="os.read(os.pipe()[0], 1)"))
 
 
 @pytest.mark.parametrize(
@@ -103,7 +110,9 @@ def fake_gw(seconds):
         ),
     ],
 )
-def test_a_stuck_greaseweazle_keeps_the_tracks_it_read(tmp_path, monkeypatch, windows):
+def test_a_greaseweazle_gone_quiet_keeps_the_tracks_it_read(tmp_path, monkeypatch, windows):
+    # Quiet, but still running Python, so it takes the stop at once. For one blocked in
+    # its serial read, see the next test.
     monkeypatch.setattr(methods, "IS_WIN", windows)  # Windows stops it by writing to it
     monkeypatch.setattr(methods, "self_command", lambda *args: [*fake_gw(30), *args])
     monkeypatch.setattr(GreaseweazleRead, "quiet_limit", 1)
@@ -114,6 +123,29 @@ def test_a_stuck_greaseweazle_keeps_the_tracks_it_read(tmp_path, monkeypatch, wi
     assert outcome.status == "partial" and "stopped responding" in outcome.note
     assert (out / "GAME.scp").read_bytes() == b"SCP partial"
     assert time.monotonic() - began < 10
+
+
+@pytest.mark.parametrize(
+    "windows",
+    [
+        True,
+        pytest.param(
+            False,
+            marks=pytest.mark.skipif(os.name == "nt", reason="Windows has no Ctrl-C to send"),
+        ),
+    ],
+)
+def test_a_greaseweazle_blocked_in_its_serial_read(tmp_path, monkeypatch, windows):
+    # A real Ctrl-C (Mac, Linux) interrupts the blocked call, so the tracks are kept.
+    # Windows' stop through stdin only lands when gw's Python runs again, so gw is
+    # ended outright 5 s later and its tracks are lost: a known limit (methods.stop).
+    monkeypatch.setattr(methods, "IS_WIN", windows)
+    monkeypatch.setattr(methods, "self_command", lambda *args: [*blocked_gw(), *args])
+    monkeypatch.setattr(GreaseweazleRead, "quiet_limit", 1)
+    out = tmp_path / "out"
+    out.mkdir()
+    outcome = GreaseweazleRead("A").run(make_job(tmp_path), str(out))
+    assert outcome.status == ("failed" if windows else "partial")
 
 
 def run_fake_gw(tmp_path, seconds, stdin, listening):
