@@ -230,7 +230,8 @@ single question.**
       read it, and the receipt should say "taken… (a disc can't be changed)". On
       Linux, check redumper and cdrdao read a disc that stayed mounted. On Windows, a
       disc is never locked.
-- [ ] **Write-protected disks** stay mounted: "read while mounted read-only".
+- [ ] **Write-protected disks** stay mounted: "read while mounted read-only" (or
+      "read as it was, not mounted" for one the system can't mount).
 - [ ] **Unplug the drive** while ADI is waiting, and while the question is open. ADI
       should end cleanly, with no hang.
 - [ ] **ADI on the disk**: copy ADI onto a card, run it from there, and pick that

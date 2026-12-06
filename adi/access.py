@@ -60,6 +60,11 @@ TRY_AT_LEAST = 15  # a Mac gives each app 10 s to agree to an unmount: slow isn'
 TRY_AT_MOST = 30  # so a Stop is heard within the window's patience (gui.QUIET_WHILE_STOPPING)
 ASK_RETRY = 2  # while the question is open, how often to try again
 
+# The receipt's "Disk access:" line for a disk that can't be written, mounted or not
+# (an Amiga or unformatted floppy never is).
+AS_IS = "read while mounted read-only (the disk can't be written)"
+NOT_MOUNTED = "read as it was, not mounted (the disk can't be written)"
+
 # What a disk's holder is, by program name: the system's own helpers, which are
 # taken over without asking, even while they write (Spotlight keeps its index on the
 # disk open for writing). Anything else is a real app, and so is a file manager
@@ -396,7 +401,7 @@ class MacDisk:
             return False
 
     def as_is(self):
-        return "read while mounted read-only (the disk can't be written)"
+        return AS_IS if self.mounted() else NOT_MOUNTED
 
     def checking(self):
         """Whether macOS is checking or repairing the disk, which an unmount waits
@@ -468,7 +473,8 @@ class MacDisk:
 
     def take(self, judged, took, chosen=False):
         if not self.force():
-            return "macOS wouldn't let go, so it was read while in use"
+            words = "macOS wouldn't let go, so it was read while in use"
+            return words + (", when you chose Image anyway" if chosen else "")
         who = names(judged)
         if chosen:
             return f"taken from {who} after {seconds(took)}, when you chose Image anyway"
@@ -541,7 +547,7 @@ class WinDisk:
         return not winapi.is_writable(self.letter)
 
     def as_is(self):
-        return "read while mounted read-only (the disk can't be written)"
+        return AS_IS  # a Windows disk always has its letter
 
     def checking(self):
         return False
@@ -568,7 +574,10 @@ class WinDisk:
                 "couldn't be locked, because this computer doesn't allow writing to "
                 "removable disks, so it was read while mounted"
             )
-        if self.error in WIN_BUSY or self.error == WIN_NOT_READY:
+        if self.error == WIN_NOT_READY:
+            log.warning("%s wasn't ready in %s", self.letter, seconds(took))
+            return "couldn't be locked, because the drive wasn't ready, so it was read as it was"
+        if self.error in WIN_BUSY:
             log.warning("Windows didn't let ADI lock %s in %s", self.letter, seconds(took))
             return (
                 "Windows kept it in use, so it was read while mounted; something may "
@@ -700,7 +709,7 @@ class LinuxDisk:
             return False
 
     def as_is(self):
-        return "read while mounted read-only (the disk can't be written)"
+        return AS_IS if self.mounts() else NOT_MOUNTED
 
     def checking(self):
         return False

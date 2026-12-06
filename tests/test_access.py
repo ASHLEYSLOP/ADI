@@ -264,6 +264,14 @@ def test_if_even_forcing_fails_its_read_anyway(monkeypatch):
     assert got.words == "macOS wouldn't let go, so it was read while in use"
 
 
+def test_image_anyway_is_in_the_receipt_even_if_forcing_fails(monkeypatch):
+    Mac(monkeypatch, [(1, LIGHTROOM)], force=(1, "Forced unmount of disk7 failed\n"))
+    got, _ = take(Asker(["anyway"]), MacDisk(FLOPPY))
+    assert got.words == (
+        "macOS wouldn't let go, so it was read while in use, when you chose Image anyway"
+    )
+
+
 def test_an_app_is_asked_about_once_and_image_anyway_takes_it(monkeypatch):
     mac = Mac(monkeypatch, [(1, TERMINAL)])
     job = Asker(["anyway"])
@@ -456,6 +464,13 @@ def test_a_write_protected_disk_is_read_where_it_is(monkeypatch):
     assert ["diskutil", "mountDisk", "disk7"] not in mac.ran  # it was never unmounted
 
 
+def test_a_write_protected_disk_that_never_mounted_isnt_called_mounted(monkeypatch):
+    # A write-protected Amiga floppy.
+    Mac(monkeypatch, [(0, UNMOUNTED)], writable=False, mounted=False)
+    got, _ = take(Asker(), MacDisk(FLOPPY))
+    assert got.words == "read as it was, not mounted (the disk can't be written)"
+
+
 def test_stop_is_heard_while_waiting(monkeypatch):
     Mac(monkeypatch, [(1, SPOTLIGHT)])
     job = Asker()
@@ -592,6 +607,13 @@ def test_stop_lets_go_of_the_volume_opened_to_lock():
 def test_a_disk_that_isnt_ready_yet_is_waited_for():
     got, clock, _, _ = take_win([21] * 80 + [0])
     assert got.words.endswith("(after 8 s)")
+
+
+def test_a_drive_that_never_gets_ready_isnt_called_in_use():
+    got, _, _, _ = take_win([21])
+    assert got.words == (
+        "couldn't be locked, because the drive wasn't ready, so it was read as it was"
+    )
 
 
 def test_windows_never_asks_and_reads_anyway_if_the_lock_never_comes():
@@ -776,6 +798,13 @@ def test_a_write_protected_linux_disk_stays_mounted(tmp_path, monkeypatch):
     linux = Linux(tmp_path, monkeypatch, {}, ro="1")
     got, _ = take(Asker(), linux.disk(), LINUX_FLOPPY)
     assert got.words.startswith("read while mounted read-only") and linux.unmounted == []
+
+
+def test_a_write_protected_linux_disk_that_never_mounted_isnt_called_mounted(tmp_path, monkeypatch):
+    linux = Linux(tmp_path, monkeypatch, {}, ro="1")
+    linux.mountinfo.write_text(MOUNTINFO.splitlines(keepends=True)[0])  # only /
+    got, _ = take(Asker(), linux.disk(), LINUX_FLOPPY)
+    assert got.words == "read as it was, not mounted (the disk can't be written)"
 
 
 @pytest.mark.parametrize(
