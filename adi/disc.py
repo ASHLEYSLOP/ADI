@@ -38,7 +38,7 @@ def missing_from_data_copy(layout):
             f"The disc also has {layout.audio} audio {tracks}, which this copy doesn't have."
         )
     elif layout.tracks > 1:
-        said.append(f"The disc has {layout.tracks} tracks, and this copy has only the first.")
+        said.append(f"The disc has {layout.tracks} tracks, and this copy has only one of them.")
     if layout.sessions > 1:
         said.append("The disc has more than one session, and this copy may have only one.")
     return " ".join(said)

@@ -100,7 +100,7 @@ def test_drutil_counts_only_the_tracks_in_the_drive_with_the_disc():
         (Layout(1, 0, 1), ""),
         (Layout(12, 11, 1), "The disc also has 11 audio tracks, which this copy doesn't have."),
         (Layout(2, 1, 1), "The disc also has 1 audio track, which this copy doesn't have."),
-        (Layout(3, UNKNOWN, 1), "The disc has 3 tracks, and this copy has only the first."),
+        (Layout(3, UNKNOWN, 1), "The disc has 3 tracks, and this copy has only one of them."),
         (Layout(1, 0, 2), "The disc has more than one session, and this copy may have only one."),
     ],
 )
