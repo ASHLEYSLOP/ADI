@@ -126,6 +126,20 @@ def safe_name(text, fallback):
     return s or fallback
 
 
+def flush_to_disk(path):
+    """Waits until the file's contents are on the drive, not just in the system's cache.
+
+    Then a checksum taken now matches what a power cut would leave. Best effort:
+    returns False if the system won't do it for this file.
+    """
+    try:
+        with open(path, "r+b") as f:  # Windows can only flush a file opened for writing
+            os.fsync(f.fileno())
+        return True
+    except OSError:
+        return False
+
+
 def stamp(when=None):
     return (when or datetime.datetime.now()).strftime("%Y-%m-%d %H-%M")
 

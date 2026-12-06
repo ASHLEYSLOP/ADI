@@ -126,3 +126,10 @@ def test_cancel_stops(tmp_path):
 def test_bad_ranges():
     assert bad_ranges([9, 3, 4, 5]) == [(3, 5), (9, 9)]
     assert bad_ranges([]) == []
+
+
+def test_the_copy_is_on_the_drive_before_anything_hashes_it(tmp_path, monkeypatch):
+    synced: list[int] = []
+    monkeypatch.setattr(rescue.os, "fsync", synced.append)
+    rescue_copy(FakeDevice(make(512 * 64)), str(tmp_path / "x.img"))
+    assert len(synced) == 1

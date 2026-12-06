@@ -38,13 +38,45 @@ def run_greaseweazle(args):
     # the drive off. Python ignores SIGINT if it was started ignoring it; make sure not.
     signal.signal(signal.SIGINT, signal.default_int_handler)
     log = open(log_path, "w", buffering=1, encoding="utf-8", errors="replace")
+    saved = sys.stdout, sys.stderr, sys.argv
     sys.stdout = sys.stderr = log
     sys.argv = ["gw"] + gw_args
     try:
         from greaseweazle.cli import main as gw_main
 
+        report_versions()
         return gw_main()
     except SystemExit as e:  # argparse --help and errors
         return e.code if isinstance(e.code, int) else 1
     finally:
-        log.flush()
+        sys.stdout, sys.stderr, sys.argv = saved
+        log.close()
+
+
+def report_versions():
+    """Prints which Greaseweazle software and hardware did the reading, for the receipt.
+
+    The firmware and model are only known once gw has opened the device, so this
+    wraps gw's own usb_open to print them then. ("gw info" would say the same, but it
+    also looks online for newer firmware.) Lines start "ADI:" so they can be found.
+    """
+    from greaseweazle import __version__
+    from greaseweazle.tools import util
+
+    sys.stdout.write(f"ADI: Greaseweazle host tools {__version__}\n")  # stdout is gw's log
+    usb_open = util.usb_open
+
+    def opened(*args, **kwargs):
+        usb = usb_open(*args, **kwargs)
+        try:
+            from greaseweazle.tools.info import model_id
+
+            model = f"Greaseweazle {model_id[usb.hw_model][usb.hw_submodel]}"
+        except (ImportError, KeyError, AttributeError):
+            model = "Greaseweazle of unknown model"
+        version = getattr(usb, "version", None)  # (major, minor)
+        firmware = f"{version[0]}.{version[1]}" if version else "unknown"
+        sys.stdout.write(f"ADI: {model}, firmware {firmware}\n")
+        return usb
+
+    util.usb_open = opened

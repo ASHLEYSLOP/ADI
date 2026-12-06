@@ -551,6 +551,46 @@ def test_a_partial_flux_receipt_says_the_read_stopped_early(tmp_path):
     assert "filled with zeros" not in text and "GB" not in text
 
 
+def test_the_receipt_flushes_each_file_before_hashing_it(tmp_path, monkeypatch):
+    synced: list[int] = []
+    monkeypatch.setattr(os, "fsync", synced.append)
+    text = flux_receipt(tmp_path, "complete")  # one image, then the receipt itself
+    assert "GAME.scp" in text and len(synced) == 2
+
+
+def test_gw_versions_go_in_the_description(tmp_path, monkeypatch):
+    log = (
+        "ADI: Greaseweazle host tools 1.23\n"
+        "ADI: Greaseweazle V4.1, firmware 1.6\n"
+        "Reading c=0-81:h=0-1 revs=3\nT0.0: Raw Flux (3 revs)\n"
+    )
+    outcome, _, _ = run_gw(tmp_path, monkeypatch, gw_step(0, b"SCP", log))
+    assert outcome.description.endswith(
+        "Greaseweazle drive A (Greaseweazle host tools 1.23; Greaseweazle V4.1, firmware 1.6)"
+    )
+
+
+def test_the_gw_role_logs_the_greaseweazle_versions(tmp_path, monkeypatch):
+    import greaseweazle.cli
+    from greaseweazle.tools import util
+
+    from adi.main import run_greaseweazle
+
+    def fake_gw():  # opens the device, as gw read does, and stops there
+        util.usb_open("/dev/ttyACM0")
+        return 0
+
+    monkeypatch.setattr(greaseweazle.cli, "main", fake_gw)
+    usb = SimpleNamespace(hw_model=4, hw_submodel=1, version=(1, 6))
+    monkeypatch.setattr(util, "usb_open", lambda device: usb)
+    log = tmp_path / "gw log.txt"
+    assert run_greaseweazle([str(log), "read"]) == 0
+    assert log.read_text().splitlines() == [
+        "ADI: Greaseweazle host tools 1.23",
+        "ADI: Greaseweazle V4 Slim, firmware 1.6",
+    ]
+
+
 def test_receipt_text(tmp_path):
     os.makedirs(tmp_path / "Other attempts" / "dd")
     write(tmp_path / "GAME.img", b"B" * 1024)

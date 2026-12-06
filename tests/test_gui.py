@@ -231,3 +231,18 @@ def test_no_room_on_the_other_drive_copies_nothing(homes, monkeypatch):
     said, shown = finish({"path": path, "name": os.path.basename(path)})
     assert os.listdir(downloads) == [] and os.listdir(path) == ["GAME.img"]
     assert "there isn't enough free space there" in said[-1]
+
+
+def test_a_copy_to_another_drive_is_flushed_before_the_original_goes(homes, monkeypatch):
+    temp, downloads = homes
+    path = result_folder(temp)
+    other_drive(monkeypatch, path)
+    synced: list[int] = []
+
+    def fsync(fd):
+        assert os.path.exists(path)  # the original is still there
+        synced.append(fd)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    said, _ = finish({"path": path, "name": os.path.basename(path)})
+    assert said[-1].startswith("Done!") and len(synced) == 1 and not os.path.exists(path)

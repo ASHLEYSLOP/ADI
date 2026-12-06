@@ -4,7 +4,7 @@ import hashlib
 import os
 import zlib
 
-from adi.common import APP_NAME, VERSION, human_size
+from adi.common import APP_NAME, VERSION, flush_to_disk, human_size
 
 RECEIPT_NAME = "About this image.txt"
 
@@ -49,6 +49,8 @@ def write_receipt(folder, info, on_progress=None):
         if on_progress:
             on_progress(done[0] / total)
 
+    for _, full in files:  # tools may not have flushed what they wrote
+        flush_to_disk(full)
     hashed = [(rel, os.path.getsize(full), hash_file(full, tick)) for rel, full in files]
     t = info["target"]
 
@@ -115,4 +117,5 @@ def write_receipt(folder, info, on_progress=None):
     path = os.path.join(folder, RECEIPT_NAME)
     with open(path, "w", encoding="utf-8", newline="\r\n") as f:
         f.write("\n".join(lines))
+    flush_to_disk(path)
     return path

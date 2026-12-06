@@ -629,6 +629,17 @@ class DdCopy(Method):
 # ---------------------------------------------------------------- Greaseweazle: flux
 
 
+def gw_versions(log_path):
+    """The Greaseweazle software and hardware, from the "ADI:" lines main.py adds to gw's
+    log: "Greaseweazle host tools 1.23; Greaseweazle V4.1, firmware 1.6"."""
+    try:
+        with open(log_path, encoding="utf-8", errors="replace") as f:
+            found = [line[4:].strip() for line in f if line.startswith("ADI: Greaseweazle")]
+    except OSError:
+        return ""
+    return "; ".join(dict.fromkeys(found))  # once each, in order
+
+
 class GreaseweazleRead(Method):
     """A raw magnetic flux read through a Greaseweazle: every bit, any format."""
 
@@ -680,6 +691,9 @@ class GreaseweazleRead(Method):
             "raw flux, SuperCard Pro (.scp) format, 3 revolutions per track, "
             f"cylinders 0-{self.cylinders - 1}, {sides}, Greaseweazle drive {self.drive}"
         )
+        versions = gw_versions(log)
+        if versions:
+            desc += f" ({versions})"
         if rc == 0 and os.path.exists(scp) and os.path.getsize(scp) > 0:
             return Outcome("complete", description=desc)
         if os.path.exists(scp) and os.path.getsize(scp) > 0:

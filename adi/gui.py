@@ -24,6 +24,7 @@ from adi.common import (
     IS_WIN,
     VERSION,
     downloads_dir,
+    flush_to_disk,
     human_size,
     os_description,
     resource_root,
@@ -784,6 +785,9 @@ def move_folder(src, dest):
     partial = os.path.join(parent, f".{os.path.basename(dest)}.partial")
     try:
         shutil.copytree(src, partial)
+        for dirpath, _, names in os.walk(partial):  # safely on the drive before src goes
+            for n in names:
+                flush_to_disk(os.path.join(dirpath, n))
         os.rename(partial, dest)
     except BaseException:
         shutil.rmtree(partial, ignore_errors=True)

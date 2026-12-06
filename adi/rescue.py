@@ -8,6 +8,7 @@ Sectors that never read are left as zeros and listed in the result.
 """
 
 import errno
+import os
 import time
 from dataclasses import dataclass, field
 
@@ -154,6 +155,9 @@ def rescue_copy(
                     f.write(data)
                 progress(0.95 + 0.05 * (r + i / len(bad)) / retries, True)
             bad = still
+
+        f.flush()
+        os.fsync(f.fileno())  # on the drive before anything hashes it
 
     progress(1.0, bool(bad))
     return RescueResult(sector_size=ss, sectors=total, bad=bad)
