@@ -1,0 +1,13 @@
+# Tools for working on and building ADI (not bundled into the app).
+# requirements-dev.txt pins these and everything they need, so every machine and CI
+# reports the same lint and type errors and builds the same app. After changing this
+# file or requirements.in, run:
+#   uv pip compile requirements-dev.in --universal --python-version 3.12 -o requirements-dev.txt
+-r requirements.in
+-c requirements.txt  # the same versions the app is built with
+mypy==2.4.1
+# packaging/make_icons.py draws the icons with it, and the type check reads it.
+pillow==13.0.0
+pyinstaller==6.22.3
+pytest==9.2.0
+ruff==0.17.6

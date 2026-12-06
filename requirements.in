@@ -1,0 +1,6 @@
+# What ADI needs at run time; PyInstaller bundles these into the app.
+# requirements.txt pins these and everything they need. After changing this file, run:
+#   uv pip compile requirements.in --universal --python-version 3.12 -o requirements.txt
+pyserial==3.5
+# A git tag can be moved, so this names the commit that tag v1.23 points to.
+greaseweazle @ git+https://github.com/keirf/greaseweazle@a0ae343d7e2603b9f3fdc0149ef8e89de5399f58

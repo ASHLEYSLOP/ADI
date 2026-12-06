@@ -86,7 +86,7 @@ computer's own disk or external hard drives.
 You need Python 3.12 with Tk (python.org's installer has it).
 
 ```bash
-python -m pip install -r requirements.txt pyinstaller pytest
+python -m pip install -r requirements-dev.txt   # exact versions of everything
 python -m pytest                          # unit tests
 python packaging/fetch_tools.py           # downloads redumper into vendor/
 python ADI.py                             # runs the app
