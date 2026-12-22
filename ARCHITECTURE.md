@@ -27,7 +27,7 @@ The built app is one program. Run again with a first argument, it plays another 
 | `access.py` | Gets the disk to ADI alone before reading it, without a false "busy": waits, sorts what holds it, asks only about real apps. |
 | `methods.py` | The ways to read a disk, and the order they're tried in. |
 | `rescue.py` | ADI's own copier: a fast pass in big chunks, then the failed chunks one sector at a time, then a few more tries at each sector still unread. |
-| `rawdev.py`, `winapi.py` | Opening a whole drive for raw, read-only reading; the Windows calls, written with ctypes. |
+| `rawdev.py`, `winapi.py`, `macapi.py` | Opening a whole drive for raw, read-only reading; the Windows and Mac system calls, written with ctypes. |
 | `disc.py` | Whether a CD has more than its data track (audio tracks, more tracks, more sessions). |
 | `floppy.py` | How much of a floppy's flux image decodes to sectors. |
 | `receipt.py` | The "About this image.txt" saved with every image: what, when, how, what's missing, checksums. |
