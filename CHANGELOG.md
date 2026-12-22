@@ -1,6 +1,6 @@
 # What's changed in ADI
 
-## Not released yet
+## 0.2.0 (2026-12-21)
 
 ### What you'll notice
 - **A Stop button**, small, under the progress bar.
@@ -63,7 +63,7 @@
 
 ### Behind the scenes
 - Every dependency and GitHub Action is pinned to an exact version.
-- From 21 tests to 313, plus formatting, lint and type checks in CI. Each build
+- From 21 tests to 372, plus formatting, lint and type checks in CI. Each build
   checks it can decode a floppy.
 - New: ARCHITECTURE.md (how ADI works) and SMOKE_TEST.md (what to try on real
   drives).
