@@ -30,6 +30,15 @@ waiting on a drive that has hung.
 | Greaseweazle | 2 minutes | `GreaseweazleRead.quiet_limit`, adi/methods.py |
 | The window, after Stop | 60 seconds | `QUIET_WHILE_STOPPING`, adi/gui.py |
 
+ADI also spends at most 2 hours on the parts of a disk that won't read (`RETRY_LIMIT`,
+adi/rescue.py). To try that without the wait, start ADI from a terminal with
+`ADI_DEV_RETRY_LIMIT` set to a number of seconds, e.g. `ADI_DEV_RETRY_LIMIT=60`.
+
+- [ ] Read a badly scratched CD with the limit at 60. redumper should stop soon after
+      its first pass, the folder should have an image (INCOMPLETE), and the receipt a
+      "Time limit:" line. Do it on Windows too: redumper is ended outright there. Then
+      read it with the usual limit, and write down how long it took and how much more
+      it got back.
 - [ ] Read a badly scratched CD. Write down the longest time the percentage stood
       still, and the drive.
 - [ ] Read a damaged floppy with the copier (a USB floppy drive) and the same disk

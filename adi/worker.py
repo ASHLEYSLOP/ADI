@@ -30,8 +30,10 @@ from adi.common import (
     DiskGone,
     Status,
     Target,
+    TimeLimit,
     UserError,
     default_base,
+    how_long,
     human_size,
     os_description,
     safe_name,
@@ -40,6 +42,7 @@ from adi.common import (
 )
 from adi.methods import Outcome, chain_for
 from adi.receipt import RECEIPT_NAME, write_receipt
+from adi.rescue import RETRY_LIMIT, RetryClock
 
 log = logging.getLogger(__name__)
 
@@ -117,6 +120,7 @@ class Job:
         self._pace: tuple[int | None, float, float, float] = (None, 0.0, 0.0, 0.0)
         self._system_layout: disc.Layout | None | bool = False  # False: not asked yet
         self.access = ""  # how ADI got the disk to itself, for the receipt
+        self.retries = RetryClock()  # the time spent on parts that won't read
         self._questions = 0
 
     def beyond_data_track(self):
@@ -221,38 +225,57 @@ def orchestrate(job, methods):
 
     If it's stopped (Cancelled, DiskGone), what the method it stopped had read is
     added to job.attempts before the stop goes on up, so it can be kept.
+
+    Once there's a copy with parts missing, everything after it is spent on those parts,
+    so it counts towards the time limit on them (RetryClock). When that's reached, the
+    method stops, what it read is kept, and the rest are skipped.
     """
     for i, method in enumerate(methods):
         job.check_cancel()
         job.attempt = i
         out_dir = os.path.join(job.work, "_attempts", f"{i + 1} {method.id}")
         os.makedirs(out_dir)
-        if cant_do_better(job, method):
-            skipped = Outcome(Status.FAILED, note=CANT_DO_BETTER)
+        have_copy = best_of(job.attempts) is not None
+        out_of_time = have_copy and job.retries.reached
+        if out_of_time or cant_do_better(job, method):
+            note = OUT_OF_TIME if out_of_time else CANT_DO_BETTER
+            skipped = Outcome(Status.FAILED, note=note)
             skipped.skipped = True
             record(job, method, out_dir, skipped)
             continue
         job.progress(None)
+        if have_copy:
+            job.retries.start()
         try:
             if method.id in job.dev_fail:
                 raise RuntimeError("failure forced for testing")
             outcome = method.run(job, out_dir)
         except (Cancelled, DiskGone):
-            outcome = method.stopped(job, out_dir) or Outcome(Status.FAILED)
-            outcome.stopped = True
+            outcome = stopped_partway(job, method, out_dir)
             if method.copies_only_data_track(job.target) and outcome.status != Status.FAILED:
                 judge_data_copy(job, outcome)
             record(job, method, out_dir, outcome)
             raise
+        except TimeLimit:
+            outcome = stopped_partway(job, method, out_dir)
         except Exception as e:
             log.exception("%s crashed", method.id)
             outcome = Outcome(Status.FAILED, note=f"{type(e).__name__}: {e}")
+        finally:
+            job.retries.stop()
         if method.copies_only_data_track(job.target) and outcome.status != Status.FAILED:
             judge_data_copy(job, outcome)
         record(job, method, out_dir, outcome)
         if outcome.status == Status.COMPLETE:
             return outcome, job.attempts
     return best_of(job.attempts), job.attempts
+
+
+def stopped_partway(job, method, out_dir):
+    """What a method that was stopped partway had read, as an Outcome."""
+    outcome = method.stopped(job, out_dir) or Outcome(Status.FAILED)
+    outcome.stopped = True
+    return outcome
 
 
 def record(job, method, out_dir, outcome):
@@ -276,6 +299,7 @@ def best_of(attempts):
 
 
 CANT_DO_BETTER = "it reads only the data track, so it couldn't do better than the copy above"
+OUT_OF_TIME = "the time for hard-to-read parts was used up"
 
 
 def cant_do_better(job, method):
@@ -377,6 +401,7 @@ def finalize(job, best, attempts, started, stopped=None, error=None):
         "missing": missing(best),
         "decoded": best.decoded if best else None,
         "access": job.access,
+        "time_limit": how_long(job.retries.limit) if job.retries.reached else "",
     }
     write_receipt(
         final, info, on_progress=lambda f: job.send_status(f"Finishing up… {int(f * 100)}%", f)
@@ -494,6 +519,7 @@ def run_job(target, link, args):
             raise UserError("space", str(need))
         base = safe_name(target.label, default_base(target))
         job = Job(target, link, work, base, args.dev_fail.split(",") if args.dev_fail else ())
+        job.retries.limit = args.dev_retry_limit
         job.send_status("Getting the disk ready…")
         got = devices.prepare(target, job)
         job.access = got.words if got else ""
@@ -557,6 +583,7 @@ def worker_main(argv):
     p.add_argument("--work-parent", default="")
     p.add_argument("--allow-virtual", action="store_true")
     p.add_argument("--dev-fail", default="")
+    p.add_argument("--dev-retry-limit", type=float, default=RETRY_LIMIT)
     args = p.parse_args(argv)
     logs.log_uncaught()
 

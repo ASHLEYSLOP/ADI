@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from adi import disc, methods, worker
-from adi.common import APP_NAME, VERSION, Cancelled, DiskGone, Target, UserError
+from adi.common import APP_NAME, VERSION, Cancelled, DiskGone, Target, TimeLimit, UserError
 from adi.disc import Layout
 from adi.floppy import NO_FORMAT, Decoded, make_test_disk
 from adi.methods import (
@@ -31,6 +31,7 @@ from adi.methods import (
     RescueCopy,
 )
 from adi.receipt import RECEIPT_NAME, write_receipt
+from adi.rescue import RetryClock
 from adi.worker import Job, best_of, finalize, needed_space, orchestrate, run_job
 from tests.test_disc import DATA_ONLY_CUE, MIXED_MODE_CUE
 from tests.test_rescue import FakeDevice, make
@@ -381,6 +382,153 @@ def test_a_copy_of_one_partition_stopped_partway_says_both(tmp_path, monkeypatch
     assert outcome.bad_bytes == 1_048_576 + 768 * 512
 
 
+# ---------------------------------------------------------------- the time limit on retries
+
+
+class Clock:
+    """A clock that only moves when it's told to."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+def limited_job(tmp_path, limit, kind="removable"):
+    job, clock = make_job(tmp_path, kind), Clock()
+    job.retries = RetryClock(limit, clock)
+    return job, clock
+
+
+def slow_disk(clock, sectors, bad, seconds):
+    """A disk whose bad reads each take the drive `seconds`."""
+    dev = FakeDevice(make(512 * sectors), bad=bad)
+    read = dev.read_at
+
+    def read_at(offset, length):
+        try:
+            return read(offset, length)
+        except OSError:
+            clock.now += seconds
+            raise
+
+    dev.read_at = read_at  # type: ignore[method-assign]
+    return dev
+
+
+def test_the_copier_stops_retrying_at_the_time_limit_and_keeps_what_it_read(tmp_path, monkeypatch):
+    # The first 128 sectors are read as one chunk. Going over them one by one, 2-9 are bad.
+    job, clock = limited_job(tmp_path, limit=50)
+    dev = slow_disk(clock, 1024, set(range(2, 10)), seconds=10)
+    monkeypatch.setattr(methods.rawdev, "device_path", lambda *a: "disk")
+    monkeypatch.setattr(methods.rawdev, "open_device", lambda path, kind: dev)
+    later = Scripted("later", Outcome("complete"))
+    best, attempts = orchestrate(job, [RescueCopy(), later])
+    # 2-6 took the 50 s; the first chunk's 10 s came before the retries, so don't count.
+    assert best.status == "partial" and best.bad_bytes == (128 - 2) * 512
+    assert best.missing == (
+        "126 sectors couldn't be read (it was stopped while trying them again). "
+        "They're filled with zeros."
+    )
+    assert not later.ran and attempts[1].skipped
+    assert attempts[1].note == "the time for hard-to-read parts was used up"
+    with open(os.path.join(best.dir, "GAME.img"), "rb") as f:
+        image = f.read()
+    assert image[:1024] == dev.data[:1024] and image[128 * 512 :] == dev.data[128 * 512 :]
+
+
+def test_a_first_pass_isnt_limited(tmp_path, monkeypatch):
+    job, clock = limited_job(tmp_path, limit=50)
+    dev = slow_disk(clock, 1024, {0, 200, 400, 600, 800, 1000}, seconds=10)
+    monkeypatch.setattr(methods.rawdev, "device_path", lambda *a: "disk")
+    monkeypatch.setattr(methods.rawdev, "open_device", lambda path, kind: dev)
+    best, _ = orchestrate(job, [RescueCopy()])
+    # Six bad chunks took 60 s, and then five bad sectors 50 s, so the sixth stays unread.
+    assert job.retries.reached and best.bad_bytes < 128 * 6 * 512
+
+
+class TakesTime(Method):
+    """A method that reads for `seconds`, saving as it goes."""
+
+    def __init__(self, ident, clock, seconds, result):
+        self.id = self.title = ident
+        self.clock, self.seconds, self.result = clock, seconds, result
+
+    def run(self, job, out):
+        write(os.path.join(out, "GAME.img"), b"some")
+        self.clock.now += self.seconds
+        job.retries.check()
+        return self.result
+
+
+def test_reading_the_disk_again_counts_towards_the_limit(tmp_path):
+    job, clock = limited_job(tmp_path, limit=100)
+    first = TakesTime("first", clock, 1000, Outcome("partial", bad_bytes=512))
+    again = TakesTime("again", clock, 60, Outcome("partial", bad_bytes=1024))
+    third = TakesTime("third", clock, 60, Outcome("complete"))
+    fourth = Scripted("fourth", Outcome("complete"))
+    best, attempts = orchestrate(job, [first, again, third, fourth])
+    assert best is attempts[0] and not fourth.ran
+    assert [(a.stopped, a.skipped) for a in attempts] == [
+        (False, False),
+        (False, False),
+        (True, False),
+        (False, True),
+    ]
+    assert os.listdir(attempts[2].dir) == ["GAME.img"]  # what it read is kept too
+
+
+def test_without_a_copy_yet_the_next_method_still_gets_its_first_pass(tmp_path):
+    job, clock = limited_job(tmp_path, limit=100)
+    job.retries.reached = True
+    second = TakesTime("second", clock, 1000, Outcome("partial", bad_bytes=512))
+    best, _ = orchestrate(job, [Scripted("first", Outcome("failed")), second])
+    assert best.method is second
+
+
+def out_of_time(step):
+    """A tool that was stopped at the time limit after doing `step`."""
+
+    def stopped(cmd, log_path):
+        step(cmd, log_path)
+        raise TimeLimit()
+
+    return stopped
+
+
+def test_redumper_out_of_time_makes_an_image_from_what_it_read(tmp_path, monkeypatch, redumper):
+    log = redumper_log("media errors", 600, 300) + redumper_log("correction statistics", 5, 100)
+    outcome, steps, tools, _ = run_redumper(
+        tmp_path, monkeypatch, out_of_time(dump_only(1, log)), image_step(0)
+    )
+    # No more going over the bad parts, and a forced split even exits 0: never COMPLETE.
+    assert steps == ["disc", "split"] and "--force-split" in tools.calls[1]
+    assert outcome.status == "partial" and outcome.bad_bytes == (900 - 105) * 4
+
+
+def test_redumper_out_of_time_in_its_second_go_makes_an_image_too(tmp_path, monkeypatch, redumper):
+    outcome, steps, _, _ = run_redumper(
+        tmp_path, monkeypatch, dump_only(1), out_of_time(nothing(0)), image_step(0)
+    )
+    assert steps == ["disc", "refine", "split"] and outcome.status == "partial"
+
+
+def test_only_redumpers_going_over_bad_parts_counts_towards_the_limit(tmp_path):
+    job, clock = limited_job(tmp_path, limit=100, kind="optical")
+    parse = Redumper()._parser(job)
+    for step, seconds in (("DUMP", 1000), ("REFINE", 60), ("SPLIT", 1000), ("END", 0)):
+        parse(f"*** {step} (time check: 0s)")
+        clock.now += seconds
+    assert job.retries.spent == 60 and job.retries.since is None
+
+
+def test_ddrescue_out_of_time_says_whats_missing_from_its_map(tmp_path, monkeypatch):
+    monkeypatch.setattr(methods, "run_tool", Tools(out_of_time(ddrescue_step(1, BAD_MAP))))
+    outcome = Ddrescue().run(make_job(tmp_path), out_dir(tmp_path))
+    assert (outcome.status, outcome.bad_bytes) == ("partial", 0x400)
+
+
 # ---------------------------------------------------------------- hdiutil, cdrdao, ddrescue, dd
 
 
@@ -561,7 +709,9 @@ def worker_env(tmp_path, monkeypatch):
     return work, ejected, remounted
 
 
-ARGS = argparse.Namespace(work_parent="", dev_fail="", uid=-1, gid=-1, allow_virtual=False)
+ARGS = argparse.Namespace(
+    work_parent="", dev_fail="", dev_retry_limit=7200, uid=-1, gid=-1, allow_virtual=False
+)
 FLOPPY = Target(kind="flux", id="/dev/ttyACM0", name="Floppy (Greaseweazle)", size=0)
 
 
@@ -632,6 +782,21 @@ class Writes(Scripted):
 
 
 ZIP = Target(kind="removable", id="disk9", name="Zip disk", label="GAME", size=100_000)
+
+
+def test_the_receipt_says_the_time_limit_was_reached(tmp_path):
+    job, clock = limited_job(tmp_path, limit=7200)
+    first = TakesTime("first", clock, 60, Outcome("partial", bad_bytes=512))
+    again = TakesTime("again", clock, 7200, Outcome("complete"))
+    best, attempts = orchestrate(job, [first, again])
+    _, final, _ = finalize(job, best, attempts, datetime.datetime(2026, 12, 3, 14, 22))
+    with open(os.path.join(final, RECEIPT_NAME), encoding="utf-8") as f:
+        receipt = " ".join(f.read().split())
+    assert (
+        "Time limit: ADI spends at most 2 hours on parts of a disk that won't read, and "
+        "this disk took all of it. Everything it had read by then was kept."
+    ) in receipt
+    assert "2. again: stopped partway" in receipt
 
 
 def receipt_of(work, result):

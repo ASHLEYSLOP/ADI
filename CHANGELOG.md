@@ -14,6 +14,9 @@
   copy with every track is kept as the main image, and the receipt says what the
   other lacks. Copies that couldn't do better are skipped, which saves time. A DVD
   is never judged this way.
+- **A time limit on damaged disks.** ADI spends at most 2 hours going back over parts
+  that won't read, where a badly scratched CD could have taken days. What it had read
+  is kept, and the receipt says the limit was reached.
 - **Time left.** The progress line says about how long the read has left.
 - **Floppies through a Greaseweazle** are checked afterwards: the receipt says how
   many sectors decode, for the usual PC, Amiga and Mac formats.

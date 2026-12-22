@@ -91,6 +91,16 @@ read for progress. A tool that prints nothing for longer than its quiet limit
 counts as stuck and is stopped, with Ctrl-C first, then firmly (`methods.stop`).
 The limits are guesses still to be measured (SMOKE_TEST.md).
 
+A drive can take many seconds to give up on each bad sector, so a job spends at most
+2 hours on them (`rescue.RETRY_LIMIT`, ADI-006). One `RetryClock` per job adds up the time
+its methods spend going over the unread parts (redumper's REFINE step, the later passes of
+ADI's copier, ddrescue's trimming, scraping and retrying), and all of any later method once
+there's a copy with parts missing. A first pass with no copy yet isn't limited, however
+long it takes: that's what gets the most back. At the limit the method stops as it does
+for Stop, what it read is kept, the methods left are skipped, and the receipt has a "Time
+limit:" line. redumper's image is then made with a forced split, and is never called
+complete.
+
 ## When a job ends early
 
 If anything was read, it's kept (`worker.run_job`):
