@@ -19,9 +19,9 @@ stake is anything another app was saving to it. As Ashley decided:
   line.
 
 Each system's part is a class with the same few methods: MacDisk (diskutil),
-WinDisk (a volume lock; Windows can't yet name what holds a disk, so it never asks)
-and LinuxDisk (every mount; read-only rather than forced). take_disk() is the part
-they share, and judge() sorts what holds a disk.
+WinDisk (a lock on its volumes; it never forces) and LinuxDisk (every mount; read-only
+rather than forced). take_disk() is the part they share, and judge() sorts what holds a
+disk.
 """
 
 import errno
@@ -108,6 +108,15 @@ HELPERS = {
     "baloo_file": "the desktop's search",
     "baloo_file_extractor": "the desktop's search",
     "clamonacc": "the virus scanner",
+    # Windows (names ending in .exe are compared in lower case)
+    "explorer.exe": "File Explorer",
+    "dllhost.exe": "File Explorer",  # makes its thumbnails
+    "prevhost.exe": "File Explorer",  # its preview pane
+    "searchindexer.exe": "Windows Search",
+    "searchprotocolhost.exe": "Windows Search",
+    "searchfilterhost.exe": "Windows Search",
+    "msmpeng.exe": "Microsoft Defender",
+    "svchost.exe": "Windows",
 }
 FILE_MANAGERS = {
     "nautilus",
@@ -119,9 +128,16 @@ FILE_MANAGERS = {
     "pcmanfm",
     "pcmanfm-qt",
     "kioworker",  # does Dolphin's copying
+    "explorer.exe",
 }
 NOBODY = {"kernel_task", "launchd", "diskarbitrationd"}  # the system itself
-SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh"}
+# A shell, and what to call the window it's in when nothing says.
+SHELLS = {
+    **dict.fromkeys(("sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh"), "Terminal"),
+    "cmd.exe": "Command Prompt",
+    "powershell.exe": "PowerShell",
+    "pwsh.exe": "PowerShell",
+}
 
 
 @dataclass
@@ -132,6 +148,7 @@ class Holder:
     program: str  # its path, or just its name
     parent: str = ""  # its parent's program: for a shell, the terminal app it's in
     writing: bool = False  # has a file on the disk open for writing, where that's known
+    name: str = ""  # what the program calls itself, where that's known (Windows)
 
 
 @dataclass
@@ -141,18 +158,24 @@ class Judged:
     why: str = ""  # what it's doing, if that's known
 
 
+def file_name(program):
+    """A program's file name, in lower case if it's a Windows one (notepad.exe)."""
+    name = re.split(r"[/\\]", program)[-1]
+    return name.lower() if name.lower().endswith(".exe") else name
+
+
 def app_name(program):
     """What to call a program: its app's name if it's inside one, else its own name."""
-    parts = program.split("/")
-    for part in parts:
+    for part in program.split("/"):
         if part.endswith(".app"):
             return part[: -len(".app")]
-    return parts[-1]
+    name = re.split(r"[/\\]", program)[-1]
+    return name[: -len(".exe")] if name.lower().endswith(".exe") else name
 
 
 def judge(holder):
     """Whether what holds the disk is nobody, one of the system's helpers, or an app."""
-    base = os.path.basename(holder.program).lstrip("-")  # ps calls a login shell "-zsh"
+    base = file_name(holder.program).lstrip("-")  # ps calls a login shell "-zsh"
     if holder.pid <= 0 or not base or base in NOBODY:
         return Judged("nobody")
     if base in HELPERS:
@@ -162,8 +185,8 @@ def judge(holder):
     if base in SHELLS:
         terminal = app_name(holder.parent) if ".app/" in holder.parent else ""
         why = "" if holder.writing else "a window's current folder is on it"
-        return Judged("app", terminal or "Terminal", why)
-    return Judged("app", app_name(holder.program))
+        return Judged("app", terminal or SHELLS[base], why)
+    return Judged("app", holder.name or app_name(holder.program))
 
 
 @dataclass
@@ -569,6 +592,10 @@ class DiskLock:
     def opened(self):
         return self.refused.opened
 
+    @property
+    def paths(self):
+        return [lock.path for lock in self.locks]
+
     def try_lock(self):
         """Tries each volume not locked yet: 0 once all are, or the first's error."""
         first = 0
@@ -601,20 +628,31 @@ def disk_lock(target):
     return DiskLock([winapi.VolumeLock(path) for path in paths])
 
 
+def windows_users(paths):
+    """What has the Windows volumes at `paths` open (see winapi.volume_users)."""
+    if not IS_WIN:
+        return []
+    from adi import winapi
+
+    return winapi.volume_users(paths)
+
+
 class WinDisk:
     """Windows' part: a lock on the disk's volumes (E:), tried every 0.1 s, held while
-    it's read and let go of afterwards. Windows can't yet name what has a disk open,
-    so it never asks: if the lock doesn't come, the disk is read as it is."""
+    it's read and let go of afterwards. If the lock doesn't come, ADI looks at what has
+    the disk open (winapi.volume_users) and asks about a real app, as on a Mac. It never
+    forces: when it takes over, the disk is read as it is, still in use."""
 
     system = "Windows"
     checking_words = ""
     retry = 0.1
     retry_after_check = 0.0
-    can_ask = False
+    can_ask = True
 
-    def __init__(self, target, lock=None):
+    def __init__(self, target, lock=None, users=None):
         self.letter = target.id
         self.lock = lock or disk_lock(target)
+        self.users = users or windows_users  # what has the volumes at some paths open
         self.error = 0
 
     def read_only(self):
@@ -644,7 +682,12 @@ class WinDisk:
         return locked if took < 5 else f"{locked} (after {seconds(took)})"
 
     def holders(self):
-        return []
+        if self.error not in WIN_BUSY:  # nothing has it: it won't lock for another reason
+            return []
+        return [
+            Holder(u.pid, u.program, writing=u.writing, name=u.name)
+            for u in self.users(self.lock.paths)
+        ]
 
     def take(self, judged, took, chosen=False):
         if self.error == WIN_DENIED and not self.lock.opened:
@@ -657,9 +700,10 @@ class WinDisk:
             return "couldn't be locked, because the drive wasn't ready, so it was read as it was"
         if self.error in WIN_BUSY:
             log.warning("Windows didn't let ADI lock %s in %s", self.letter, seconds(took))
+            when = ", when you chose Image anyway" if chosen else ""
             return (
-                "Windows kept it in use, so it was read while mounted; something may "
-                "have changed it during the read"
+                f"{names(judged) or 'Windows'} kept it in use, so it was read while mounted"
+                f"{when}; something may have changed it during the read"
             )
         log.error("couldn't lock %s: Windows error %s, which isn't busy", self.letter, self.error)
         return f"couldn't be locked (Windows error {self.error}), so it was read while mounted"

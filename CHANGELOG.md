@@ -24,7 +24,7 @@
   the disk, takes it over from the system's own helpers (Spotlight, Quick Look,
   indexers) without asking, and asks only when a real app is using it: Image anyway,
   Try again or Cancel. Before, a Mac took the disk without a word. Windows now locks
-  the disk while it's read, and Linux switches it to read-only rather than force it.
+  the whole disk while it's read, and Linux switches it to read-only rather than force it.
   A Mac checking a disk that was taken out without ejecting is waited for. The
   receipt says how ADI got the disk.
 - ADI won't image the disk it's running from.

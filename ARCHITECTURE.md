@@ -148,12 +148,16 @@ Each system does it its own way:
   Taking over is `diskutil unmountDisk force`. The disk is mounted again afterwards
   only if it was mounted before ADI asked for it and it's still in (an Amiga or
   unformatted floppy never is).
-- **Windows** (`WinDisk`): a lock on the volume (`winapi.VolumeLock`), tried every
-  0.1 s and held until the image is made. Windows refuses the first try on purpose.
-  Naming what has a disk open needs a deeper lookup, so Windows never asks: if the
-  lock doesn't come, the disk is read as it is. A locked volume can't be opened again
-  even by ADI, so the drive-letter copy reads through a copy of the lock's handle
-  (`winapi.copy_of_lock`).
+- **Windows** (`WinDisk`): a lock on every volume on the disk (`DiskLock`,
+  `winapi.VolumeLock`), with a drive letter or not, as the whole device may be read. It's
+  tried every 0.1 s and held until the image is made. Windows refuses the first try on
+  purpose. If the lock doesn't come, `winapi.volume_users` says what has the disk
+  open, by going through every open file on the computer as Rufus does: Windows has no
+  simpler way that's right. A blocked pipe never says what it is, so those are left out
+  by the access they have, and anything else that doesn't answer is skipped. ADI never
+  forces here: after Image anyway, the disk is read as it is, still in use. A locked
+  volume can't be opened again even by ADI, so the drive-letter copy reads through a copy
+  of the lock's handle (`winapi.copy_of_lock`).
 - **Linux** (`LinuxDisk`): every mount of the disk and its partitions (from
   `/proc/self/mountinfo`), unmounted with `umount2`, never lazily. What holds it
   comes from `/proc`. Taking over means switching it to read-only, which works while
@@ -166,9 +170,6 @@ Not done yet, each a separate change:
 - Stopping the system mounting disks in the picked drive at all, which would also
   stop macOS checking (and so writing to) a FAT disk before ADI sees it. That needs
   new native code.
-- On Windows only the picked volume (E:) is locked, though the whole device may be
-  read (`\\.\PhysicalDriveN`). A second partition on the same card (F:) stays
-  writable during the read. Mac and Linux cover the whole disk.
 - If the window has to end a worker that's gone quiet while closing
   (`gui.close_if_stuck`), the disk isn't put back: a Linux disk stays read-only and
   a Mac disk unmounted until it's taken out. Cancel and Stop do put it back.

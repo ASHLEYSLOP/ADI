@@ -87,6 +87,9 @@ TEXT = {
     "busy_app_why": "{app} is using this disk ({why}).",
     "busy": "I only read the disk, so taking over won't change it. Anything {app} was "
     "saving to the disk could be lost.",
+    # Windows never forces: the app keeps the disk, and can go on changing it.
+    "busy_windows": "I can read the disk while {app} has it open, but if it changes "
+    "something meanwhile, the copy could be damaged. The disk itself is safe.",
     "anyway": "Image anyway",
     "retry": "Try again",
     "cancel": "Cancel",
@@ -825,7 +828,7 @@ class App:
         self.question = msg.get("id")
         self.hide_stop()  # Cancel is in the question
         self.say(head)
-        self.show_question(head, TEXT["busy"].format(app=app))
+        self.show_question(head, TEXT["busy_windows" if IS_WIN else "busy"].format(app=app))
 
     def answer_busy(self, choice):
         """One of the question's buttons: "anyway", "retry" or "cancel"."""

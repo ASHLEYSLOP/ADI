@@ -1,15 +1,21 @@
 """Windows-only helpers, written with ctypes so ADI needs no extra packages.
 
-Covers: listing removable and CD drives, locking a disk for ADI alone, reading a
-drive sector by sector, ejecting a disc, finding the Downloads folder, and asking for
-admin rights (UAC).
+Covers: listing removable and CD drives, locking a disk for ADI alone, naming what has
+a disk open, reading a drive sector by sector, ejecting a disc, finding the Downloads
+folder, and asking for admin rights (UAC).
 """
 
 import ctypes
+import logging
+import msvcrt
+import os
 import struct
 import subprocess
 import sys
+import threading
+import time
 from ctypes import wintypes
+from typing import NamedTuple
 
 from adi.common import data_sector
 from adi.rawdev import size_from_geometry
@@ -17,7 +23,11 @@ from adi.rawdev import size_from_geometry
 # Only ever imported on Windows; this also tells the type checker to skip it elsewhere.
 assert sys.platform == "win32"
 
+log = logging.getLogger(__name__)
+
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+ntdll = ctypes.WinDLL("ntdll")
+version = ctypes.WinDLL("version", use_last_error=True)
 shell32 = ctypes.WinDLL("shell32", use_last_error=True)
 ole32 = ctypes.WinDLL("ole32")
 
@@ -396,6 +406,258 @@ class VolumeLock:
             ioctl(self.h, FSCTL_UNLOCK_VOLUME)
         k32.CloseHandle(self.h)
         self.h = None
+
+
+# ---------------------------------------------------------------- what has a disk open
+
+# ntdll's names (winternl.h, ntifs.h) and values for what's asked below.
+SYSTEM_EXTENDED_HANDLES = 64  # SystemExtendedHandleInformation
+OBJECT_NAME = 1  # ObjectNameInformation
+STATUS_INFO_LENGTH_MISMATCH = 0xC0000004  # the answer didn't fit
+PROCESS_DUP_HANDLE, PROCESS_QUERY_LIMITED_INFORMATION = 0x40, 0x1000
+PROCESS_NAME_NATIVE = 1
+FILE_WRITE_DATA, FILE_APPEND_DATA = 2, 4
+# One SYSTEM_HANDLE_TABLE_ENTRY_INFO_EX: its object, process id, handle, access, two
+# numbers of which the second is its type, attributes and a reserved field.
+HANDLE_ENTRY = struct.Struct("@PNNIHHII")
+# Asking what another program's handle is can wait forever, if it's a pipe being read. Those
+# have this access, which a file opened the usual ways doesn't, so they aren't asked about.
+PIPE_READ_ACCESS = 0x120189  # FILE_GENERIC_READ | FILE_WRITE_ATTRIBUTES
+# Any other that hasn't answered in this many seconds is skipped, and the whole search
+# ends after so many. (An answer takes about 0.02 ms, and a computer has thousands.)
+HANDLE_ANSWERS_WITHIN = 0.2
+SEARCH_FOR_AT_MOST = 5
+
+
+class UNICODE_STRING(ctypes.Structure):
+    _fields_ = [
+        ("Length", wintypes.USHORT),
+        ("MaximumLength", wintypes.USHORT),
+        ("Buffer", ctypes.c_void_p),
+    ]
+
+
+ntdll.NtQuerySystemInformation.argtypes = [
+    ctypes.c_int,
+    ctypes.c_void_p,
+    wintypes.ULONG,
+    ctypes.POINTER(wintypes.ULONG),
+]
+ntdll.NtQuerySystemInformation.restype = ctypes.c_ulong
+ntdll.NtQueryObject.argtypes = [
+    wintypes.HANDLE,
+    ctypes.c_int,
+    ctypes.c_void_p,
+    wintypes.ULONG,
+    ctypes.POINTER(wintypes.ULONG),
+]
+ntdll.NtQueryObject.restype = ctypes.c_ulong
+k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+k32.OpenProcess.restype = wintypes.HANDLE
+k32.QueryDosDeviceW.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+k32.QueryDosDeviceW.restype = wintypes.DWORD
+k32.QueryFullProcessImageNameW.argtypes = [
+    wintypes.HANDLE,
+    wintypes.DWORD,
+    wintypes.LPWSTR,
+    ctypes.POINTER(wintypes.DWORD),
+]
+k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+version.GetFileVersionInfoSizeW.argtypes = [wintypes.LPCWSTR, ctypes.c_void_p]
+version.GetFileVersionInfoSizeW.restype = wintypes.DWORD
+version.GetFileVersionInfoW.argtypes = [
+    wintypes.LPCWSTR,
+    wintypes.DWORD,
+    wintypes.DWORD,
+    ctypes.c_void_p,
+]
+version.GetFileVersionInfoW.restype = wintypes.BOOL
+version.VerQueryValueW.argtypes = [
+    ctypes.c_void_p,
+    wintypes.LPCWSTR,
+    ctypes.POINTER(ctypes.c_void_p),
+    ctypes.POINTER(wintypes.UINT),
+]
+version.VerQueryValueW.restype = wintypes.BOOL
+
+
+class User(NamedTuple):
+    """A process with something on a volume open."""
+
+    pid: int
+    program: str  # its path, or "" if Windows won't say
+    name: str  # what the program calls itself ("Notepad"), or ""
+    writing: bool
+
+
+def volume_users(paths):
+    """What has something on the volumes at `paths` (\\\\.\\E:) open, or runs from them,
+    ADI left out.
+
+    Windows has no simple way to ask, so like Rufus this goes through every file open on
+    the computer. (NtQueryInformationFile can list a file's users, but asked about a
+    volume it names programs that have nothing on it open.)"""
+    devices = {name for name in map(_device_name, paths) if name}
+
+    def on_them(name):
+        return any(name == d or name.startswith(d + "\\") for d in devices)
+
+    found: dict[int, bool] = {}  # each process id, and whether it's writing
+    handles = _file_handles()
+    for pid in {pid for pid, _, _ in handles}:
+        if on_them(_program(pid, PROCESS_NAME_NATIVE)):
+            found[pid] = False
+
+    def look(pid, access, name):
+        if on_them(name):
+            writing = bool(access & (FILE_WRITE_DATA | FILE_APPEND_DATA))
+            found[pid] = found.get(pid, False) or writing
+
+    _name_each(handles, look)
+    users = []
+    for pid, writing in sorted(found.items()):
+        program = _program(pid)
+        users.append(User(pid, program, _description(program), writing))
+    return users
+
+
+def _device_name(path):
+    """The system's own name for a volume: \\Device\\HarddiskVolume7 for \\\\.\\E:, or ""."""
+    name = ctypes.create_unicode_buffer(261)
+    return name.value if k32.QueryDosDeviceW(path[4:], name, len(name)) else ""
+
+
+def _file_handles():
+    """Every file open in other processes, as (process id, handle, access)."""
+    me = os.getpid()
+    with open(os.devnull, "rb") as f:  # its handle's type, a number, is a file's
+        mine = msvcrt.get_osfhandle(f.fileno())
+        every = _handles()
+    kinds = {kind for _, pid, handle, _, _, kind, _, _ in every if (pid, handle) == (me, mine)}
+    return [
+        (pid, handle, access)
+        for _, pid, handle, access, _, kind, _, _ in every
+        if kind in kinds and pid != me and access != PIPE_READ_ACCESS
+    ]
+
+
+def _handles():
+    """Every open handle on the computer (HANDLE_ENTRY), or [] if Windows won't say."""
+    room, need = 1 << 20, wintypes.ULONG(0)
+    while room <= 1 << 28:
+        out = ctypes.create_string_buffer(room)
+        code = ntdll.NtQuerySystemInformation(
+            SYSTEM_EXTENDED_HANDLES, out, room, ctypes.byref(need)
+        )
+        if code == STATUS_INFO_LENGTH_MISMATCH:
+            room = max(room * 2, need.value + (1 << 16))  # more open every moment
+            continue
+        if code != 0:
+            log.warning("Windows didn't list what's open: status %#x", code)
+            return []
+        count, start = ctypes.c_size_t.from_buffer(out).value, 2 * ctypes.sizeof(ctypes.c_size_t)
+        table = memoryview(out)[start : start + count * HANDLE_ENTRY.size]
+        return list(HANDLE_ENTRY.iter_unpack(table))
+    return []
+
+
+def _name_each(handles, each):
+    """Calls each(process id, access, name) for each of `handles` with a name. It asks in
+    a thread of its own, so a handle that never answers can be left behind."""
+    asking = [0]  # which handle is being asked about
+    give_up = time.monotonic() + SEARCH_FOR_AT_MOST
+
+    def ask(start, left):
+        processes: dict[int, int] = {}
+        for i in range(start, len(handles)):
+            if left.is_set():
+                break
+            asking[0] = i
+            pid, handle, access = handles[i]
+            if pid not in processes:
+                processes[pid] = k32.OpenProcess(PROCESS_DUP_HANDLE, False, pid)
+            name = _handle_name(processes[pid], handle) if processes[pid] else ""
+            if name and not left.is_set():
+                each(pid, access, name)
+        for process in processes.values():
+            if process:
+                k32.CloseHandle(process)
+
+    start = 0
+    while start < len(handles):
+        left = threading.Event()
+        thread = threading.Thread(target=ask, args=(start, left), daemon=True)
+        thread.start()
+        while thread.is_alive():
+            before = asking[0]
+            thread.join(HANDLE_ANSWERS_WITHIN)
+            late = time.monotonic() > give_up
+            if thread.is_alive() and (late or asking[0] == before):
+                left.set()
+                log.info("a handle of process %s didn't answer", handles[before][0])
+                if late:
+                    log.warning("stopped looking for what has the disk open: it took too long")
+                    return
+                break
+        else:
+            return
+        start = asking[0] + 1
+
+
+def _handle_name(process, handle):
+    """The name of what the open process `process` has open as `handle`, or ""."""
+    copy = wintypes.HANDLE()
+    me = k32.GetCurrentProcess()
+    if not k32.DuplicateHandle(
+        process, handle, me, ctypes.byref(copy), 0, False, DUPLICATE_SAME_ACCESS
+    ):
+        return ""
+    try:
+        out = ctypes.create_string_buffer(1 << 16)
+        if ntdll.NtQueryObject(copy, OBJECT_NAME, out, len(out), None) != 0:
+            return ""
+        name = UNICODE_STRING.from_buffer(out)
+        return ctypes.wstring_at(name.Buffer, name.Length // 2) if name.Buffer else ""
+    finally:
+        k32.CloseHandle(copy)
+
+
+def _program(pid, form=0):
+    """A process's program, or "" if Windows won't say (it's gone, or it's the system)."""
+    h = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not h:
+        return ""
+    try:
+        path, size = ctypes.create_unicode_buffer(32768), wintypes.DWORD(32768)
+        ok = k32.QueryFullProcessImageNameW(h, form, path, ctypes.byref(size))
+        return path.value if ok else ""
+    finally:
+        k32.CloseHandle(h)
+
+
+def _description(program):
+    """What a program calls itself ("Notepad"), from its version information, or ""."""
+    size = version.GetFileVersionInfoSizeW(program, None) if program else 0
+    if not size:
+        return ""
+    info = ctypes.create_string_buffer(size)
+    if not version.GetFileVersionInfoW(program, 0, size, info):
+        return ""
+    at, length = ctypes.c_void_p(), wintypes.UINT(0)
+
+    def value(key):
+        ok = version.VerQueryValueW(info, key, ctypes.byref(at), ctypes.byref(length))
+        return bool(ok and at.value and length.value)
+
+    if not value("\\VarFileInfo\\Translation"):  # which language its texts are in
+        return ""
+    language, codepage = struct.unpack("<HH", ctypes.string_at(at, 4))
+    if not value(f"\\StringFileInfo\\{language:04x}{codepage:04x}\\FileDescription"):
+        return ""
+    return ctypes.wstring_at(at).strip()
+
+
+# ---------------------------------------------------------------- reading a drive
 
 
 def copy_of_lock(path):

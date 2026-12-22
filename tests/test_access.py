@@ -10,6 +10,7 @@ import os
 import plistlib
 import sys
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -570,6 +571,7 @@ class Lock:
     def __init__(self, errors, opened=True):
         self.errors, self.tries, self.released = list(errors), 0, False
         self.opened = opened  # False: the volume couldn't even be opened to lock it
+        self.path = "\\\\.\\E:"
 
     def try_lock(self):
         self.tries += 1
@@ -579,13 +581,18 @@ class Lock:
         self.released = True
 
 
-def take_win(errors, target=CARD, opened=True):
+def take_win(errors, target=CARD, opened=True, users=(), choices=()):
     lock = Lock(errors, opened)
-    disk = access.WinDisk(target, lock)
+    disk = access.WinDisk(target, access.DiskLock([lock]), lambda paths: users)
     disk.read_only = lambda: False  # type: ignore[method-assign]
-    job = Asker()
+    job = Asker(choices)
     got, clock = take(job, disk, target)
     return got, clock, lock, job
+
+
+def user(program, name="", writing=False, pid=4321):
+    """What winapi.volume_users says about a process."""
+    return SimpleNamespace(pid=pid, program=program, name=name, writing=writing)
 
 
 def test_a_policy_against_writing_to_removable_disks_isnt_waited_out():
@@ -629,11 +636,61 @@ def test_a_drive_that_never_gets_ready_isnt_called_in_use():
     )
 
 
-def test_windows_never_asks_and_reads_anyway_if_the_lock_never_comes():
+def test_windows_reads_anyway_without_asking_if_it_cant_say_what_has_the_disk():
     got, clock, lock, job = take_win([5])
     assert got.words.startswith("Windows kept it in use, so it was read while mounted")
     assert job.asked == [] and clock.now == pytest.approx(30)
     assert job.statuses() == ["Waiting for Windows to let go of the disk…"]
+
+
+NOTEPAD = user(r"C:\Windows\System32\notepad.exe", "Notepad")
+EXPLORER = r"C:\Windows\explorer.exe"
+
+
+def test_windows_asks_about_an_app_by_name():
+    got, clock, _, job = take_win([5], users=[NOTEPAD], choices=["anyway"])
+    assert job.asked == [("Notepad", "")] and clock.now == pytest.approx(30)
+    assert got.words == (
+        "Notepad kept it in use, so it was read while mounted, when you chose Image "
+        "anyway; something may have changed it during the read"
+    )
+
+
+def test_windows_locks_the_disk_if_the_app_lets_go_while_asked():
+    # 301 tries in a card's 30 s, then the one while the question's open.
+    got, _, _, job = take_win([5] * 301 + [0], users=[NOTEPAD], choices=["wait"])
+    assert job.asked == [("Notepad", "")] and got.words.startswith("locked")
+
+
+def test_windows_own_helpers_arent_asked_about():
+    defender = user(r"C:\ProgramData\Microsoft\Windows Defender\MsMpEng.exe", pid=99)
+    got, _, _, job = take_win([5], users=[user(EXPLORER, "Windows Explorer"), defender])
+    assert job.asked == [] and got.words == (
+        "File Explorer and Microsoft Defender kept it in use, so it was read while "
+        "mounted; something may have changed it during the read"
+    )
+
+
+def test_windows_doesnt_look_for_an_app_when_the_disk_isnt_in_use():
+    for error in (21, 87):
+        assert take_win([error], users=[NOTEPAD])[3].asked == []
+
+
+@pytest.mark.parametrize(
+    "holder, judged",
+    [
+        (Holder(9, EXPLORER, writing=True), Judged("app", "File Explorer")),  # copying files
+        (Holder(9, r"C:\WINDOWS\Explorer.EXE"), Judged("helper", "File Explorer")),
+        (
+            Holder(9, r"C:\Windows\System32\cmd.exe", name="Windows Command Processor"),
+            Judged("app", "Command Prompt", "a window's current folder is on it"),
+        ),
+        (Holder(9, r"D:\Tools\Imager.exe"), Judged("app", "Imager")),  # doesn't say its name
+        (Holder(4, ""), Judged("nobody")),  # Windows itself
+    ],
+)
+def test_what_holds_a_windows_disk(holder, judged):
+    assert judge(holder) == judged
 
 
 def test_a_drive_that_isnt_ready_is_logged_once_not_every_try(caplog):

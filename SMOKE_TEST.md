@@ -163,8 +163,8 @@ cylinders 0-39 of a 40-track disk in an 80-track (1.2 MB) drive.
 Before reading, ADI asks the system to let go of the disk (adi/access.py). It waits
 quietly (cards 30 s, floppies 60 s, Zip disks 90 s), then takes the disk from the
 system's own helpers without asking, and asks only about a real app: "Image anyway",
-"Try again" or "Cancel". Windows never asks: it locks the disk if it can, and
-otherwise reads it as it is. The receipt's "Disk access:" line says what happened.
+"Try again" or "Cancel". On Windows it locks the disk rather than unmounting it, and
+"Image anyway" reads it as it is. The receipt's "Disk access:" line says what happened.
 
 None of this has been tried on real drives. Try it on as many of these as you can:
 macOS 14, 15, 26 and 27; Windows 10 22H2 and Windows 11 24H2 and 25H2; Ubuntu 24.04
@@ -190,16 +190,16 @@ single question.**
       folder is on it)." Check Try again works after you `cd` away, and that the
       question goes away by itself within about 2 s if you `cd` away without
       clicking.
-- [ ] **A file open in an app** (TextEdit, Notepad, gedit): ADI should name the app
-      (Mac, Linux). Image anyway should work, and the receipt should say "when you
-      chose Image anyway".
+- [ ] **A file open in an app** (TextEdit, gedit; on Windows, Word or a music player:
+      Notepad doesn't keep its file open): ADI should name the app. Image anyway should
+      work, and the receipt should say "when you chose Image anyway".
 - [ ] **What the system's helpers hold** (Mac): put in a card or Zip with lots of
       files, wait a minute, then run `sudo lsof -F pcan +f -- /Volumes/<its name>`
       and keep the output. ADI takes over the helpers in it (Spotlight's
       `mds_stores` writing its index, say) without asking; note any it doesn't know.
 - [ ] **Something writing to the disk** (a big copy onto it): ADI must ask, never take
-      it silently. On Linux, Image anyway should read it as it is and say "kept it in
-      use".
+      it silently. On Linux and Windows, Image anyway should read it as it is and say
+      "kept it in use".
 - [ ] **Photo imports and backups**: Photos, Image Capture or Lightroom importing a
       camera card; OneDrive or Dropbox camera upload; an antivirus; a backup app. Write
       down what ADI says each one is.
@@ -228,6 +228,9 @@ single question.**
       Explorer holds on in 24H2 and 25H2, and that the receipt says "locked…". With
       `ADI_DEV_FAIL=rescue` set, the drive-letter copy must still read: it reads
       through the lock.
+- [ ] **Windows, a card with two partitions**: while ADI reads it, neither drive letter
+      should open. With `ADI_DEV_FAIL=rescue` set, the drive-letter copy should be
+      INCOMPLETE and say it's only the disk's one partition.
 - [ ] **CDs**: on a Mac, an audio CD while Music opens it: redumper should still
       read it, and the receipt should say "taken… (a disc can't be changed)". On
       Linux, check redumper and cdrdao read a disc that stayed mounted. On Windows, a
@@ -250,9 +253,8 @@ single question.**
 
 - [ ] Read a Zip disk, a USB stick and a USB floppy. None should stop with "could
       not tell exactly how big".
-- [ ] ADI doesn't lock a disk on Windows while reading it. Read the same Zip disk
-      twice, once with an Explorer window open on it. The SHA-256 of the two images
-      (in the receipts) should match.
+- [ ] Read the same Zip disk twice, once with an Explorer window open on it. The
+      SHA-256 of the two images (in the receipts) should match.
 
 ## Linux, the built app
 
