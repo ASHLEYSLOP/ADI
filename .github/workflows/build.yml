@@ -129,6 +129,31 @@ jobs:
           path: out/*
           if-no-files-found: error
 
+  disk-images:
+    # The unit tests stand in for the system. This has each one lock, hold and mount disk
+    # images for real, as an administrator, as the worker is.
+    name: Disk images on ${{ matrix.os }}
+    needs: checks
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Try them (Windows)
+        if: runner.os == 'Windows'
+        run: python tools/try_disk_images.py
+      - name: Try them (Mac and Linux)
+        if: runner.os != 'Windows'
+        run: sudo "$(which python)" tools/try_disk_images.py
+
   newer-linux:
     # The Linux app is built on an old Ubuntu, so that it runs on anything newer. This
     # checks that it does, on a system that isn't Ubuntu and has none of the build's parts.
@@ -156,7 +181,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, newer-linux]
+    needs: [build, newer-linux, disk-images]
     runs-on: ubuntu-latest
     permissions:
       contents: write

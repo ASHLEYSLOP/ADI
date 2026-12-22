@@ -273,7 +273,10 @@ report includes it; otherwise it's deleted with the work folder.
   type-checks as Mac, Windows and Linux. Code for one system needs a guard like
   `if not IS_LINUX: return` for the other systems' checks to pass.
 - CI (`.github/workflows/build.yml`) runs those, then builds the app on Linux,
-  Windows, Mac Intel and Mac Apple Silicon and runs each build's `--self-test`.
+  Windows, Mac Intel and Mac Apple Silicon and runs each build's `--self-test`. It also
+  opens the Linux app on a newer Fedora, and runs `tools/try_disk_images.py` on each
+  system: that makes disk images and checks that locking a disk, naming what has it open
+  and keeping it from mounting work for real, not only with the tests' stand-ins.
 - What needs real drives is in SMOKE_TEST.md.
 - Versions are pinned in `requirements*.txt`, compiled with uv from
   `requirements*.in`. CI checks they still match.
