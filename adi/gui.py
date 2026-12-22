@@ -89,8 +89,8 @@ TEXT = {
     "busy": "I only read the disk, so taking over won't change it. Anything {app} was "
     "saving to the disk could be lost.",
     # Windows never forces: the app keeps the disk, and can go on changing it.
-    "busy_windows": "I can read the disk while {app} has it open, but if it changes "
-    "something meanwhile, the copy could be damaged. The disk itself is safe.",
+    "busy_windows": "It's best to close {app} first. I can read the disk anyway, but the "
+    "copy could be damaged if {app} changes something.",
     "anyway": "Image anyway",
     "retry": "Try again",
     "cancel": "Cancel",
