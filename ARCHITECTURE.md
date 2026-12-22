@@ -162,9 +162,10 @@ Each system does it its own way:
   Taking over is `diskutil unmountDisk force`. From before the first try, for a CD or
   DVD too, `macapi.MountBlock` answers no when Disk Arbitration asks whether something
   on the picked drive may be mounted, which comes before macOS checks or repairs it. The
-  drive is told by its device path, which its partitions and APFS volumes share. The disk is mounted again afterwards
-  only if it was mounted before ADI asked for it and it's still in (an Amiga or
-  unformatted floppy never is).
+  drive is told by its device path, which its partitions and APFS volumes share. The
+  disk is mounted again afterwards only if it's still in, and it was mounted before ADI
+  asked for it or macOS was checking it to mount it (an Amiga or unformatted floppy never
+  is).
 - **Windows** (`WinDisk`): a lock on every volume on the disk (`DiskLock`,
   `winapi.VolumeLock`), with a drive letter or not, as the whole device may be read. It's
   tried every 0.1 s and held until the image is made. Windows refuses the first try on

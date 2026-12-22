@@ -373,6 +373,7 @@ class MacDisk:
         self.id = target.id
         self.virtual = target.extra.get("virtual")  # a disk image, for testing
         self.was_mounted: bool | None = None  # before ADI first asked: what to put back
+        self.was_checked = False  # macOS was checking it when ADI wanted it
         self.guarded = True  # unless guard() can't
         self._block: MountBlock | None = None
         self._listing: str | None = None
@@ -404,12 +405,15 @@ class MacDisk:
         behind. This happens to a FAT disk taken out without ejecting it. Up to macOS
         15 an fsck process for it does that; from macOS 26 FSKit does, and Disk
         Arbitration says so (mac_repairing)."""
-        if mac_repairing(mac_names(self.ids(), self.listing())):
-            return True
-        code, out = run_quiet(["ps", "-axo", "command="], timeout=10)
-        ids = "|".join(map(re.escape, self.ids()))
-        disk = re.compile(rf"/dev/r?(?:{ids})(s\d+)?\b")
-        return code == 0 and any("fsck" in line and disk.search(line) for line in out.splitlines())
+        checking = mac_repairing(mac_names(self.ids(), self.listing()))
+        if not checking:
+            code, out = run_quiet(["ps", "-axo", "command="], timeout=10)
+            ids = "|".join(map(re.escape, self.ids()))
+            disk = re.compile(rf"/dev/r?(?:{ids})(s\d+)?\b")
+            lines = out.splitlines() if code == 0 else []
+            checking = any("fsck" in line and disk.search(line) for line in lines)
+        self.was_checked = self.was_checked or checking
+        return checking
 
     def mounted(self):
         """Whether any of the disk's volumes is mounted (or `mount` can't say)."""
@@ -423,6 +427,9 @@ class MacDisk:
         self.guarded = self._block.start()
 
     def let_go(self, timeout):
+        # macOS checks a disk to mount it, so one it was checking counts as mounted. The
+        # check may also have ended, and the disk been mounted, since guard() looked.
+        self.was_mounted = self.was_mounted or self.was_checked or self.mounted()
         code, out = run_quiet(["diskutil", "unmountDisk", self.id], timeout=timeout)
         log.info("diskutil unmountDisk %s: %s %s", self.id, code, out.strip())
         answer = mac_answer(code, out)
@@ -483,8 +490,8 @@ class MacDisk:
         return "macOS wouldn't let go, possibly because of read errors; read anyway"
 
     def finish(self, ejected):
-        """Mounts the disk again, to show it in Finder, if it was mounted before ADI
-        asked for it and it's still in. (Mounting an Amiga or unformatted floppy that
+        """Mounts the disk again, to show it in Finder, if it was mounted (or about to be)
+        before ADI asked for it and it's still in. (Mounting an Amiga or unformatted floppy that
         never was would only bring up macOS's "Initialize…" box.)"""
         if self._block:
             self._block.stop()

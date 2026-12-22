@@ -509,6 +509,28 @@ def test_a_disk_that_wasnt_mounted_isnt_mounted_afterwards(monkeypatch):
     assert ["diskutil", "mountDisk", "disk7"] not in mac.ran
 
 
+def test_a_disk_being_repaired_when_adi_began_is_mounted_again_afterwards(monkeypatch):
+    # A card taken out without ejecting and put back isn't mounted until it's repaired.
+    mac = Mac(monkeypatch, [(0, UNMOUNTED)], repairing=[True] * 3, mounted=False)
+    got, _ = take(Asker(), MacDisk(FLOPPY))
+    got.finish(ejected=False)
+    assert ["diskutil", "mountDisk", "disk7"] in mac.ran
+
+
+def test_a_disk_mounted_since_adi_first_looked_is_mounted_again_afterwards(monkeypatch):
+    # The repair ended just as ADI began, before it could see there was one.
+    mac = Mac(monkeypatch, [(0, UNMOUNTED)], mounted=False)
+
+    def repaired(names):
+        mac.mounted = True
+        return False
+
+    monkeypatch.setattr(access, "mac_repairing", repaired)
+    got, _ = take(Asker(), MacDisk(FLOPPY))
+    got.finish(ejected=False)
+    assert ["diskutil", "mountDisk", "disk7"] in mac.ran
+
+
 class Block:
     """Stands in for macapi.MountBlock, noting what happens in what order."""
 
