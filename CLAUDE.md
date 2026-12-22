@@ -15,6 +15,7 @@ Run these before every commit. CI runs the same ones and must stay green.
 python -m pip install -r requirements-dev.txt   # once: exact versions of everything
 python -m ruff format --check . && python -m ruff check .   # formatting and lint
 python tools/typecheck.py                       # type checks as Mac, Windows and Linux (3 "Success")
+zizmor .github/workflows                        # security of the GitHub workflow
 python -m pytest -q                             # tests; no drives needed
 ```
 

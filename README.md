@@ -149,6 +149,7 @@ python -m pip install -r requirements-dev.txt   # exact versions of everything
 python -m pytest                          # tests; no drives needed
 ruff format --check . && ruff check .     # formatting and lint
 python tools/typecheck.py                 # type checks, as Mac, Windows and Linux
+zizmor .github/workflows                  # security of the GitHub workflow
 python packaging/fetch_tools.py           # downloads redumper into vendor/
 python ADI.py                             # runs the app
 python -m PyInstaller --noconfirm packaging/adi.spec   # builds it into dist/
