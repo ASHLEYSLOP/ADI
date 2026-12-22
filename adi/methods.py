@@ -29,6 +29,7 @@ from adi.common import (
     Status,
     data_sector,
     find_redumper,
+    human_size,
     redumper_root,
     redumper_version,
     resource_root,
@@ -501,6 +502,7 @@ class RescueCopy(Method):
         self.id = "rescue" if variant == "primary" else "rescue-alt"
         self.title = "ADI's copier" if variant == "primary" else "ADI's copier (second device path)"
         self.copied = RescueResult()  # what's been read, kept up to date while copying
+        self.outside = 0  # bytes of the disk that aren't in what's being read (_judge)
         self.path = self.image = self.kind = ""
 
     def available(self, target):
@@ -513,6 +515,7 @@ class RescueCopy(Method):
         self.path = rawdev.device_path(job.target, self.variant)
         optical = job.target.kind == "optical"
         dev = rawdev.open_device(self.path, job.target.kind)
+        self.outside = 0 if optical else max(0, dev.disk_size - dev.size)
         # A drive that hands out whole raw CD sectors gives a BIN, not an ISO.
         if not optical:
             ext, self.kind = ".img", "raw sector image"
@@ -538,13 +541,39 @@ class RescueCopy(Method):
             return Outcome(Status.FAILED, note=f"no sector of {self.path} could be read")
         if result.bad:
             self._write_map(job, out)
-            return Outcome(
-                Status.PARTIAL,
-                bad_bytes=result.bad_bytes,
-                description=self._description(),
-                note=f"{len(result.bad):,} unreadable sectors, filled with zeros",
+            return self._judge(
+                Outcome(
+                    Status.PARTIAL,
+                    bad_bytes=result.bad_bytes,
+                    description=self._description(),
+                    note=f"{len(result.bad):,} unreadable sectors, filled with zeros",
+                )
             )
-        return Outcome(Status.COMPLETE, description=self._description())
+        return self._judge(Outcome(Status.COMPLETE, description=self._description()))
+
+    def _judge(self, outcome):
+        """A copy of one partition isn't a copy of the disk. On Windows ADI may read a
+        drive letter (E:), which is only the disk's partition if it has a partition
+        table. Then the copy is incomplete, however well it read, and says so."""
+        if not self.outside:
+            return outcome
+        letter = self.path.rsplit("\\", 1)[-1]
+        only = (
+            f"This is only the disk's {letter} partition. The rest of the disk "
+            f"(about {human_size(self.outside)}, with its partition table) isn't in it."
+        )
+        if outcome.missing:  # stopped partway
+            outcome.missing = f"{only} {outcome.missing}"
+        elif outcome.status == Status.PARTIAL:
+            outcome.missing = (
+                f"{only} About {human_size(outcome.bad_bytes)} of the partition couldn't be "
+                "read either; those parts are filled with zeros."
+            )
+        else:
+            outcome.missing = only
+        outcome.status = Status.PARTIAL
+        outcome.bad_bytes += self.outside
+        return outcome
 
     def stopped(self, job, out):
         result = self.copied
@@ -568,11 +597,13 @@ class RescueCopy(Method):
                 f"{len(result.bad):,} sectors couldn't be read (it was stopped while trying "
                 "them again). They're filled with zeros."
             )
-        return Outcome(
-            Status.PARTIAL,
-            bad_bytes=result.bad_bytes,
-            description=self._description(),
-            missing=missing,
+        return self._judge(
+            Outcome(
+                Status.PARTIAL,
+                bad_bytes=result.bad_bytes,
+                description=self._description(),
+                missing=missing,
+            )
         )
 
     def _description(self):

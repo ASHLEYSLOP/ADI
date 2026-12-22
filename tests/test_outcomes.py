@@ -300,8 +300,8 @@ def test_redumper_split_that_never_makes_an_image_is_failed(tmp_path, monkeypatc
 # ---------------------------------------------------------------- ADI's copier
 
 
-def run_rescue(tmp_path, monkeypatch, dev):
-    monkeypatch.setattr(methods.rawdev, "device_path", lambda target, variant="primary": "unused")
+def run_rescue(tmp_path, monkeypatch, dev, path="unused"):
+    monkeypatch.setattr(methods.rawdev, "device_path", lambda target, variant="primary": path)
     monkeypatch.setattr(methods.rawdev, "open_device", lambda path, kind: dev)
     out = out_dir(tmp_path)
     return RescueCopy().run(make_job(tmp_path), out), out
@@ -318,6 +318,67 @@ def test_rescue_copy_that_reads_nothing_is_failed_and_leaves_no_image(tmp_path, 
     outcome, out = run_rescue(tmp_path, monkeypatch, FakeDevice(make(512 * 8), bad=range(8)))
     assert outcome.status == "failed" and outcome.note == "no sector of unused could be read"
     assert os.listdir(out) == []
+
+
+ONE_PARTITION = (
+    "This is only the disk's E: partition. The rest of the disk (about 1.0 MB, with its "
+    "partition table) isn't in it."
+)
+
+
+@pytest.mark.parametrize(
+    "bad, missing",
+    [
+        ((), ONE_PARTITION),
+        (
+            {3, 4},
+            f"{ONE_PARTITION} About 1.0 KB of the partition couldn't be read either; "
+            "those parts are filled with zeros.",
+        ),
+    ],
+)
+def test_a_copy_of_one_partition_isnt_complete(tmp_path, monkeypatch, bad, missing):
+    # Windows' second way in reads the drive letter: one partition of a partitioned disk.
+    dev = FakeDevice(make(512 * 64), bad=bad)
+    dev.disk_size += 1_048_576
+    outcome, _ = run_rescue(tmp_path, monkeypatch, dev, "\\\\.\\E:")
+    assert outcome.status == "partial" and outcome.missing == missing
+    assert outcome.bad_bytes == 1_048_576 + len(bad) * 512
+
+
+def test_a_drive_letter_that_is_the_whole_disk_is_complete(tmp_path, monkeypatch):
+    # A floppy, or a card with no partition table.
+    outcome, _ = run_rescue(tmp_path, monkeypatch, FakeDevice(make(512 * 64)), "\\\\.\\E:")
+    assert outcome.status == "complete" and not outcome.missing
+
+
+def test_a_whole_disk_copy_with_little_unread_beats_a_copy_of_one_partition(tmp_path, monkeypatch):
+    whole = Outcome("partial", bad_bytes=4096)
+    dev = FakeDevice(make(512 * 64))
+    dev.disk_size += 1_048_576
+    one, _ = run_rescue(tmp_path, monkeypatch, dev, "\\\\.\\E:")
+    assert best_of([whole, one]) is whole
+
+
+def test_a_copy_of_one_partition_stopped_partway_says_both(tmp_path, monkeypatch):
+    dev = FakeDevice(make(512 * 1024))
+    dev.disk_size += 1_048_576
+    monkeypatch.setattr(methods.rawdev, "device_path", lambda *a: "\\\\.\\E:")
+    monkeypatch.setattr(methods.rawdev, "open_device", lambda path, kind: dev)
+    job, out, copier = make_job(tmp_path), out_dir(tmp_path), RescueCopy("alternate")
+    real_read = dev.read_at
+
+    def read_at(offset, length):
+        if offset:
+            job.link.cancel.set()
+        return real_read(offset, length)
+
+    dev.read_at = read_at  # type: ignore[method-assign]
+    with pytest.raises(Cancelled):
+        copier.run(job, out)
+    outcome = copier.stopped(job, out)
+    assert outcome.missing.startswith(f"{ONE_PARTITION} It was stopped at sector 256 of 1,024")
+    assert outcome.bad_bytes == 1_048_576 + 768 * 512
 
 
 # ---------------------------------------------------------------- hdiutil, cdrdao, ddrescue, dd

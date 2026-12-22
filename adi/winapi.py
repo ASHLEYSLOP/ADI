@@ -382,6 +382,7 @@ class RawWinDevice:
         if not self.size:
             self.close()
             raise OSError(f"could not tell exactly how big {path} is, so didn't guess")
+        self.disk_size = self._disk_size() or self.size
         # Page-aligned buffer: some drives refuse unaligned reads.
         self.buf = k32.VirtualAlloc(None, self.MAX_READ, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)
 
@@ -403,6 +404,14 @@ class RawWinDevice:
             return struct.unpack_from("<q", out, 24)[0]
         # Last, a floppy's layout (only exact for floppies: see size_from_geometry).
         return size_from_geometry(ioctl(self.h, IOCTL_DISK_GET_DRIVE_GEOMETRY, outsize=24))
+
+    def _disk_size(self):
+        """The size of the whole disk, or 0 if Windows won't say. Asked about a volume
+        (\\\\.\\E:), this answers for the disk it's on, and the length is only the volume's."""
+        if "PhysicalDrive" in self.path:  # it is the whole disk
+            return self.size
+        out = ioctl(self.h, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, outsize=256)
+        return struct.unpack_from("<q", out, 24)[0] if out and len(out) >= 32 else 0
 
     def read_at(self, offset, length):
         if length > self.MAX_READ:

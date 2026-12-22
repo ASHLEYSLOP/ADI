@@ -13,6 +13,7 @@ class FakeDevice:
 
     def __init__(self, data, sector_size=512, bad=(), flaky=None, gone_after=None):
         self.data, self.sector_size, self.size = data, sector_size, len(data)
+        self.disk_size = self.size  # more, if this is one partition of a disk on Windows
         self.bad = set(bad)
         self.flaky = dict(flaky or {})  # sector -> failures before it reads
         self.gone_after = gone_after
