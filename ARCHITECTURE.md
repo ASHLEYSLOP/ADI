@@ -171,8 +171,8 @@ Each system does it its own way:
   purpose. If the lock doesn't come, `winapi.volume_users` says what has the disk
   open, by going through every open file on the computer as Rufus does: Windows has no
   simpler way that's right. A blocked pipe never says what it is, so those are left out
-  by the access they have, and anything else that doesn't answer is skipped. ADI never
-  forces here: after Image anyway, the disk is read as it is, still in use. A locked
+  by the access they have, and anything else that doesn't answer is skipped, by later
+  searches too (`STUCK`), as each leaves a thread waiting. ADI never forces here: after Image anyway, the disk is read as it is, still in use. A locked
   volume can't be opened again even by ADI, so the drive-letter copy reads through a copy
   of the lock's handle (`winapi.copy_of_lock`).
 - **Linux** (`LinuxDisk`): every mount of the disk and its partitions (from

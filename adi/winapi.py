@@ -563,47 +563,58 @@ def _handles():
     return []
 
 
+# Handles that haven't answered yet, as (process id, handle), and the thread left waiting
+# for each. ADI searches every 2 seconds while its question is open, so later searches
+# leave these out: each would only leave one more thread behind.
+STUCK: dict[tuple[int, int], threading.Thread] = {}
+
+
 def _name_each(handles, each):
     """Calls each(process id, access, name) for each of `handles` with a name. It asks in
-    a thread of its own, so a handle that never answers can be left behind."""
+    a thread of its own, so a handle that never answers can be left behind (STUCK)."""
+    for key in [key for key, thread in STUCK.items() if not thread.is_alive()]:
+        del STUCK[key]  # it answered after all
+    handles = sorted(h for h in handles if h[:2] not in STUCK)  # one process at a time
     asking = [0]  # which handle is being asked about
     give_up = time.monotonic() + SEARCH_FOR_AT_MOST
 
     def ask(start, left):
-        processes: dict[int, int] = {}
+        opened, process = None, None  # only one, as a thread left behind keeps it open
         for i in range(start, len(handles)):
             if left.is_set():
                 break
             asking[0] = i
             pid, handle, access = handles[i]
-            if pid not in processes:
-                processes[pid] = k32.OpenProcess(PROCESS_DUP_HANDLE, False, pid)
-            name = _handle_name(processes[pid], handle) if processes[pid] else ""
+            if pid != opened:
+                if process:
+                    k32.CloseHandle(process)
+                opened, process = pid, k32.OpenProcess(PROCESS_DUP_HANDLE, False, pid)
+            name = _handle_name(process, handle) if process else ""
             if name and not left.is_set():
                 each(pid, access, name)
-        for process in processes.values():
-            if process:
-                k32.CloseHandle(process)
+        if process:
+            k32.CloseHandle(process)
 
     start = 0
     while start < len(handles):
-        left = threading.Event()
+        left, asking[0] = threading.Event(), start
         thread = threading.Thread(target=ask, args=(start, left), daemon=True)
         thread.start()
         while thread.is_alive():
             before = asking[0]
             thread.join(HANDLE_ANSWERS_WITHIN)
-            late = time.monotonic() > give_up
-            if thread.is_alive() and (late or asking[0] == before):
+            late, now = time.monotonic() > give_up, asking[0]
+            if thread.is_alive() and (late or now == before):
                 left.set()
-                log.info("a handle of process %s didn't answer", handles[before][0])
+                STUCK[handles[now][:2]] = thread
+                log.info("a handle of process %s didn't answer", handles[now][0])
                 if late:
                     log.warning("stopped looking for what has the disk open: it took too long")
                     return
                 break
         else:
             return
-        start = asking[0] + 1
+        start = now + 1
 
 
 def _handle_name(process, handle):
