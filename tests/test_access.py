@@ -649,6 +649,31 @@ def test_a_drive_thats_gone_isnt_called_adis_mistake(caplog):
     assert "mistake" not in caplog.text
 
 
+def take_partitions(*errors):
+    """A card with several partitions, each with its own lock's answers."""
+    locks = [Lock(e) for e in errors]
+    disk = access.WinDisk(CARD, access.DiskLock(locks))
+    disk.read_only = lambda: False  # type: ignore[method-assign]
+    got, clock = take(Asker(), disk, CARD)
+    return got, clock, locks
+
+
+def test_every_partition_on_a_windows_disk_is_locked():
+    # The whole device is read, so a second partition mustn't be writable meanwhile.
+    got, clock, (first, second) = take_partitions([0], [5, 5, 0])
+    assert got.words == "locked, so nothing else could use it while it was read"
+    assert first.tries == 1 and second.tries == 3 and clock.now == pytest.approx(0.2)
+    got.finish(ejected=False)
+    assert first.released and second.released
+
+
+def test_a_partition_that_wont_lock_isnt_called_locked():
+    got, _, (first, second) = take_partitions([0], [5])
+    assert got.words.startswith("Windows kept it in use, so it was read while mounted")
+    got.finish(ejected=False)
+    assert first.released and second.released
+
+
 def test_a_lock_asked_for_wrongly_isnt_busy():
     # Error 87: the handle lacks the access a lock needs. ADI's mistake: don't wait.
     got, clock, lock, _ = take_win([87])

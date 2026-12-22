@@ -47,6 +47,9 @@
   what its second pass got back.
 - A Mac disk that isn't ejected is mounted again, if it was mounted before.
 - On Windows, a disk's size is never guessed.
+- On Windows, a copy of only one of a disk's partitions is no longer called complete,
+  and every partition is locked while the disk is read, not only the one with the
+  drive letter you picked.
 - A different disk put in the drive after you picked one isn't imaged.
 - System tools started from the Linux app work.
 - ADI keeps a log, so failures can be looked into.

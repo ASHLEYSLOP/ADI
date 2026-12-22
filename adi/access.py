@@ -556,8 +556,53 @@ def win_answer(error):
     return Answer(give_up=True)
 
 
+class DiskLock:
+    """A lock on every volume on the disk (E:, and F: on the same card), as one: the
+    whole device may be read, so nothing should change any of it meanwhile."""
+
+    def __init__(self, locks):
+        self.locks = locks
+        self.held: list[Any] = []
+        self.refused = locks[0]  # the one last refused, for `opened`
+
+    @property
+    def opened(self):
+        return self.refused.opened
+
+    def try_lock(self):
+        """Tries each volume not locked yet: 0 once all are, or the first's error."""
+        first = 0
+        for lock in self.locks:
+            if lock in self.held:
+                continue
+            error = lock.try_lock()
+            if error == 0:
+                self.held.append(lock)
+            elif first == 0:
+                first, self.refused = error, lock
+        return first
+
+    def release(self):
+        self.held = []
+        for lock in self.locks:
+            lock.release()
+
+
+def disk_lock(target):
+    """The lock on the Windows disk `target` (see DiskLock), or None on other systems."""
+    if not IS_WIN:
+        return None
+    from adi import winapi
+
+    paths = ["\\\\.\\" + target.id]
+    if target.extra.get("physical_ok"):  # the letter is on the disk its number says
+        paths += winapi.other_volumes(target.id, target.extra["devnum"])
+        log.info("the volumes on the disk are %s", paths)
+    return DiskLock([winapi.VolumeLock(path) for path in paths])
+
+
 class WinDisk:
-    """Windows' part: a lock on the disk's volume (E:), tried every 0.1 s, held while
+    """Windows' part: a lock on the disk's volumes (E:), tried every 0.1 s, held while
     it's read and let go of afterwards. Windows can't yet name what has a disk open,
     so it never asks: if the lock doesn't come, the disk is read as it is."""
 
@@ -569,11 +614,7 @@ class WinDisk:
 
     def __init__(self, target, lock=None):
         self.letter = target.id
-        if lock is None and IS_WIN:
-            from adi import winapi
-
-            lock = winapi.VolumeLock(target.id)
-        self.lock = lock
+        self.lock = lock or disk_lock(target)
         self.error = 0
 
     def read_only(self):

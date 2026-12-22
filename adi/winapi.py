@@ -81,6 +81,17 @@ k32.ReadFile.argtypes = [
 ]
 k32.ReadFile.restype = wintypes.BOOL
 k32.CloseHandle.argtypes = [wintypes.HANDLE]
+k32.FindFirstVolumeW.argtypes = [wintypes.LPWSTR, wintypes.DWORD]
+k32.FindFirstVolumeW.restype = wintypes.HANDLE
+k32.FindNextVolumeW.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD]
+k32.FindNextVolumeW.restype = wintypes.BOOL
+k32.FindVolumeClose.argtypes = [wintypes.HANDLE]
+k32.GetVolumeNameForVolumeMountPointW.argtypes = [
+    wintypes.LPCWSTR,
+    wintypes.LPWSTR,
+    wintypes.DWORD,
+]
+k32.GetVolumeNameForVolumeMountPointW.restype = wintypes.BOOL
 k32.GetCurrentProcess.restype = wintypes.HANDLE
 k32.DuplicateHandle.argtypes = [
     wintypes.HANDLE,
@@ -305,8 +316,41 @@ def is_writable(letter):
         k32.CloseHandle(h)
 
 
+def volumes_on(devnum):
+    """Every volume on disk number `devnum`, with a drive letter or not, as paths to open
+    (\\\\?\\Volume{…})."""
+    name = ctypes.create_unicode_buffer(261)
+    search = k32.FindFirstVolumeW(name, len(name))
+    if search in (None, INVALID_HANDLE):
+        return []
+    found = []
+    try:
+        while True:
+            path = name.value.rstrip("\\")
+            h = open_handle(path, FILE_READ_ATTRIBUTES)
+            if h:
+                try:
+                    if device_number(h) == (FILE_DEVICE_DISK, devnum):
+                        found.append(path)
+                finally:
+                    k32.CloseHandle(h)
+            if not k32.FindNextVolumeW(search, name, len(name)):
+                return found
+    finally:
+        k32.FindVolumeClose(search)
+
+
+def other_volumes(letter, devnum):
+    """The volumes on disk number `devnum` besides the one in `letter` (E:)."""
+    name = ctypes.create_unicode_buffer(261)
+    if not k32.GetVolumeNameForVolumeMountPointW(letter + "\\", name, len(name)):
+        return []  # which one is `letter` isn't known, and locking it twice would fail
+    picked = name.value.rstrip("\\").upper()
+    return [path for path in volumes_on(devnum) if path.upper() != picked]
+
+
 class VolumeLock:
-    """Asks Windows for a volume (E:) for ADI alone, and holds it until release().
+    """Asks Windows for a volume (\\\\.\\E:) for ADI alone, and holds it until release().
 
     Windows refuses the first lock on purpose: it tells whatever has the volume open to
     let go, and a lock asked for again a moment later usually works. So try() is
@@ -315,8 +359,8 @@ class VolumeLock:
     ready, 87 if the handle lacks the access a lock needs (ADI's mistake, not busy).
     """
 
-    def __init__(self, letter):
-        self.path = "\\\\.\\" + letter
+    def __init__(self, path):
+        self.path = path
         self.h = None
 
     @property
