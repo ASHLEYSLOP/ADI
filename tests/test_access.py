@@ -1165,6 +1165,15 @@ def test_inside_a_folder():
     assert access.inside("/anything", ["/"])
 
 
+def test_adi_running_from_a_windows_disks_other_partition_is_on_the_disk(monkeypatch):
+    # E: was picked, and ADI is on F:, on the same card.
+    for system in ("IS_MAC", "IS_LINUX", "IS_WIN"):
+        monkeypatch.setattr(access, system, system == "IS_WIN")
+    here = os.path.dirname(os.path.realpath(sys.executable))
+    monkeypatch.setattr(access, "other_places", lambda target: [here], raising=False)
+    assert access.runs_from(Target(kind="removable", id="E:", name="Memory card"))
+
+
 def test_adi_wont_image_the_disk_its_running_from(monkeypatch):
     mac = Mac(monkeypatch, [(0, UNMOUNTED)])
     here = os.path.dirname(os.path.realpath(sys.executable))  # where ADI is running from

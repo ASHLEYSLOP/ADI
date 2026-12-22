@@ -575,11 +575,27 @@ def disk_lock(target):
         return None
     from adi import winapi
 
-    paths = ["\\\\.\\" + target.id]
-    if target.extra.get("physical_ok"):  # the letter is on the disk its number says
-        paths += winapi.other_volumes(target.id, target.extra["devnum"])
-        log.info("the volumes on the disk are %s", paths)
+    paths = ["\\\\.\\" + target.id, *other_volumes(target)]
+    log.info("the volumes on the disk are %s", paths)
     return DiskLock([winapi.VolumeLock(path) for path in paths])
+
+
+def other_volumes(target):
+    """The volumes on the Windows disk `target` besides the one with the letter picked."""
+    if not IS_WIN or not target.extra.get("physical_ok"):
+        return []  # or the letter may not be on the disk its number says
+    from adi import winapi
+
+    return winapi.other_volumes(target.id, target.extra["devnum"])
+
+
+def other_places(target):
+    """Where those volumes are mounted (F:\\)."""
+    if not IS_WIN:
+        return []
+    from adi import winapi
+
+    return [place for volume in other_volumes(target) for place in winapi.mounted_at(volume)]
 
 
 def windows_users(paths):
@@ -967,7 +983,7 @@ def mount_points(target):
     if IS_LINUX:
         return LinuxDisk(target).mounts()
     if IS_WIN:
-        return [target.id + "\\"]
+        return [target.id + "\\", *other_places(target)]
     return []
 
 

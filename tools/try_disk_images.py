@@ -116,6 +116,8 @@ def try_windows(folder):
 
         others = winapi.other_volumes("S:", number)
         check("the disk's other partition is found", len(others) == 1, others)
+        places = access.mount_points(card)
+        check("so is where each partition is mounted", places == ["S:\\", "T:\\"], places)
 
         job = Job()
         got = access.take_disk(job, access.WinDisk(card), WAIT)

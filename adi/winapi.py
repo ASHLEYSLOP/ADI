@@ -102,6 +102,13 @@ k32.GetVolumeNameForVolumeMountPointW.argtypes = [
     wintypes.DWORD,
 ]
 k32.GetVolumeNameForVolumeMountPointW.restype = wintypes.BOOL
+k32.GetVolumePathNamesForVolumeNameW.argtypes = [
+    wintypes.LPCWSTR,
+    wintypes.LPWSTR,
+    wintypes.DWORD,
+    ctypes.POINTER(wintypes.DWORD),
+]
+k32.GetVolumePathNamesForVolumeNameW.restype = wintypes.BOOL
 k32.GetCurrentProcess.restype = wintypes.HANDLE
 k32.DuplicateHandle.argtypes = [
     wintypes.HANDLE,
@@ -357,6 +364,19 @@ def other_volumes(letter, devnum):
         return []  # which one is `letter` isn't known, and locking it twice would fail
     picked = name.value.rstrip("\\").upper()
     return [path for path in volumes_on(devnum) if path.upper() != picked]
+
+
+def mounted_at(volume):
+    """Where the volume at `volume` (\\\\?\\Volume{…}) is mounted: its drive letter (F:\\),
+    and any folders."""
+    need = wintypes.DWORD(0)
+    k32.GetVolumePathNamesForVolumeNameW(volume + "\\", None, 0, ctypes.byref(need))
+    names = ctypes.create_unicode_buffer(need.value or 1)
+    if not k32.GetVolumePathNamesForVolumeNameW(
+        volume + "\\", names, len(names), ctypes.byref(need)
+    ):
+        return []
+    return [name for name in ctypes.wstring_at(names, len(names)).split("\0") if name]
 
 
 class VolumeLock:

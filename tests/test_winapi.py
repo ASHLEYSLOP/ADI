@@ -73,3 +73,22 @@ def test_searching_again_and_again_doesnt_pile_up_threads_and_handles(winapi, mo
     processes.answer.set()  # once it answers, it's asked about again, and nothing stays open
     processes.waiting[0].join(5)
     assert set(search()) == everything and processes.open == []
+
+
+# ---------------------------------------------------------------- where a volume is
+
+
+@pytest.mark.parametrize("places", [["F:\\"], ["F:\\", "C:\\Card\\"], []])
+def test_where_a_volume_is_mounted(winapi, places):
+    listed = "".join(place + "\0" for place in places) + "\0"
+
+    def names(volume, out, room, need):
+        assert volume == "\\\\?\\Volume{1}\\"  # Windows wants the last backslash
+        need._obj.value = len(listed)
+        if room < len(listed):
+            return 0
+        out[:] = listed
+        return 1
+
+    winapi.k32.GetVolumePathNamesForVolumeNameW = names
+    assert winapi.mounted_at("\\\\?\\Volume{1}") == places

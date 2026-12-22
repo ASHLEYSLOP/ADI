@@ -275,7 +275,8 @@ single question.**
 - [ ] **Unplug the drive** while ADI is waiting, and while the question is open. ADI
       should end cleanly, with no hang.
 - [ ] **ADI on the disk**: copy ADI onto a card, run it from there, and pick that
-      card. ADI should say it's running from that disk.
+      card. ADI should say it's running from that disk. On Windows, do it with ADI on the
+      card's other partition too.
 
 ## Picking the disk
 

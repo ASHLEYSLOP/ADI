@@ -185,7 +185,8 @@ Each system does it its own way:
   it. A udev rule would do that too, but it's a file that would outlive a worker that's
   killed. A disc isn't held: cdrdao asks for it to itself.
 
-ADI won't image the disk it's running from (`access.runs_from`).
+ADI won't image the disk it's running from (`access.runs_from`), whichever of its partitions
+ADI is on.
 
 Not done yet, each a separate change:
 
