@@ -229,7 +229,8 @@ single question.**
       "kept it in use".
 - [ ] **Photo imports and backups**: Photos, Image Capture or Lightroom importing a
       camera card; OneDrive or Dropbox camera upload; an antivirus; a backup app. Write
-      down what ADI says each one is.
+      down what ADI says each one is. ADI shouldn't ask about a virus scanner: on Windows
+      it knows the common ones by name (`HELPERS`, adi/access.py), so note any it doesn't.
 - [ ] **A slow app** (Mac): an app that takes a while to agree to an unmount. ADI
       should wait, not ask.
 - [ ] **A disk macOS is checking** (Mac): take a FAT floppy or card out without

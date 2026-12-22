@@ -765,6 +765,27 @@ def test_windows_own_helpers_arent_asked_about():
     )
 
 
+@pytest.mark.parametrize(
+    "program, name",
+    [
+        ("AvastSvc.exe", "Avast"),
+        ("AVGSvc.exe", "AVG"),
+        ("avp.exe", "Kaspersky"),
+        ("bdservicehost.exe", "Bitdefender"),
+        ("coreServiceShell.exe", "Trend Micro"),
+        ("ekrn.exe", "ESET"),
+        ("MBAMService.exe", "Malwarebytes"),
+        ("mcshield.exe", "McAfee"),
+        ("NortonSvc.exe", "Norton"),
+        ("SophosFileScanner.exe", "Sophos"),
+    ],
+)
+def test_a_virus_scanner_isnt_asked_about(program, name):
+    scanner = user(rf"C:\Program Files\{name}\{program}", f"{name} Service")
+    got, _, _, job = take_win([5], users=[scanner])
+    assert job.asked == [] and got.words.startswith(f"{name} kept it in use")
+
+
 def test_windows_doesnt_look_for_an_app_when_the_disk_isnt_in_use():
     for error in (21, 87):
         assert take_win([error], users=[NOTEPAD])[3].asked == []

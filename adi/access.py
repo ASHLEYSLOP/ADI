@@ -123,6 +123,19 @@ HELPERS = {
     "searchprotocolhost.exe": "Windows Search",
     "searchfilterhost.exe": "Windows Search",
     "msmpeng.exe": "Microsoft Defender",
+    "avastsvc.exe": "Avast",
+    "avgsvc.exe": "AVG",
+    "avp.exe": "Kaspersky",
+    "bdservicehost.exe": "Bitdefender",
+    "vsserv.exe": "Bitdefender",  # older versions
+    "coreserviceshell.exe": "Trend Micro",
+    "ntrtscan.exe": "Trend Micro",  # for businesses
+    "ekrn.exe": "ESET",
+    "mbamservice.exe": "Malwarebytes",
+    "mcshield.exe": "McAfee",
+    "nortonsvc.exe": "Norton",
+    "sophosfilescanner.exe": "Sophos",
+    "sophosfs.exe": "Sophos",
     "svchost.exe": "Windows",
 }
 FILE_MANAGERS = {
