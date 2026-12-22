@@ -83,8 +83,8 @@ jobs:
         run: |
           case "$RUNNER_OS" in
             macOS)   APP="dist/Ashley's Disk Imager.app/Contents/MacOS/Ashley's Disk Imager" ;;
-            Windows) APP="dist/Ashley's Disk Imager.exe" ;;
-            Linux)   APP="dist/ashleys-disk-imager" ;;
+            Windows) APP="dist/Ashley's Disk Imager/Ashley's Disk Imager.exe" ;;
+            Linux)   APP="dist/ashleys-disk-imager/ashleys-disk-imager" ;;
           esac
           "$APP" --self-test selftest.txt || STATUS=$?
           cat selftest.txt
@@ -97,7 +97,7 @@ jobs:
           mkdir -p out
           case "$RUNNER_OS" in
             macOS)   ditto -c -k --keepParent "dist/Ashley's Disk Imager.app" "out/$OUT.zip" ;;
-            Windows) cp "dist/Ashley's Disk Imager.exe" "out/$OUT.exe" ;;
+            Windows) (cd dist && 7z a -tzip "../out/$OUT.zip" "Ashley's Disk Imager") ;;
             Linux)   tar czf "out/$OUT.tar.gz" -C dist ashleys-disk-imager ;;
           esac
           ls -la out
@@ -108,9 +108,34 @@ jobs:
           path: out/*
           if-no-files-found: error
 
+  newer-linux:
+    # The Linux app is built on an old Ubuntu, so that it runs on anything newer. This
+    # checks that it does, on a system that isn't Ubuntu and has none of the build's parts.
+    name: Linux app on Fedora 45
+    needs: build
+    runs-on: ubuntu-latest
+    container: fedora@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c  # 45
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: Linux
+      - name: Install a screen to show the window on
+        run: dnf install -y --setopt=install_weak_deps=False tar gzip util-linux xorg-x11-server-Xvfb xorg-x11-xauth
+      - name: Self-test
+        run: |
+          tar xzf ./*.tar.gz
+          ./ashleys-disk-imager/ashleys-disk-imager --self-test selftest.txt || STATUS=$?
+          cat selftest.txt
+          exit ${STATUS:-0}
+      - name: Open the window for 10 seconds
+        run: |
+          STATUS=0
+          timeout 10 xvfb-run --auto-servernum ./ashleys-disk-imager/ashleys-disk-imager || STATUS=$?
+          test "$STATUS" = 124  # still open when the time was up
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, newer-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write

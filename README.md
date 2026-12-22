@@ -14,7 +14,7 @@ From the [Releases page](https://github.com/ASHLEYSLOP/ADI/releases), pick the o
 - **Mac with Apple Silicon** (M1, M2, M3…): `…-Mac-AppleSilicon.zip`
 - **Mac with Intel**: `…-Mac-Intel.zip`. Not sure which Mac you have? Apple menu › About This Mac:
   it says "Chip: Apple M…" or "Processor: … Intel …".
-- **Windows**: `…-Windows.exe`
+- **Windows**: `…-Windows.zip`
 - **Linux**: `…-Linux.tar.gz`
 
 ## Opening it the first time
@@ -26,10 +26,13 @@ double-click it. When the Mac says it "could not verify" the app, click **Done**
 **System Settings › Privacy & Security**, scroll down to where it mentions Ashley's Disk Imager, click
 **Open Anyway** and enter your password. After that it opens like any other app.
 
-**Windows:** double-click the .exe. If a blue "Windows protected your PC" box appears, click
+**Windows:** right-click the zip, choose **Extract All…**, then open the *Ashley's Disk Imager* folder
+it makes and double-click *Ashley's Disk Imager*. Keep everything in that folder together: the app
+needs the `_internal` folder beside it. If a blue "Windows protected your PC" box appears, click
 **More info**, then **Run anyway**.
 
-**Linux:** unpack it and run `./ashleys-disk-imager`.
+**Linux:** unpack it, and run `ashleys-disk-imager` from the folder it makes. Keep the `_internal`
+folder beside it.
 
 ## Using it
 1. Plug in your drive and put the disk in. (Floppies: write-protect them first. On a 3½-inch disk,

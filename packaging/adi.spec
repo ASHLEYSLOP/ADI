@@ -1,6 +1,8 @@
 # PyInstaller recipe for all three systems:
 #   python packaging/fetch_tools.py && python -m PyInstaller --noconfirm packaging/adi.spec
-# macOS gets dist/Ashley's Disk Imager.app; Windows a single .exe; Linux a single binary.
+# macOS gets dist/Ashley's Disk Imager.app. Windows and Linux get a folder in dist/, with
+# the program and an _internal folder it can't run without. (As one file, it would unpack
+# itself into a temporary folder every time it starts, and it starts itself again to read.)
 
 import os
 import sys
@@ -45,7 +47,7 @@ if sys.platform == "darwin":
                          "Reading the disk you want to image.",
                  })
 else:
-    exe = EXE(pyz, a.scripts, a.binaries, a.datas, [],
-              name=NAME if sys.platform == "win32" else "ashleys-disk-imager",
-              console=False, upx=False,
+    name = NAME if sys.platform == "win32" else "ashleys-disk-imager"
+    exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name=name, console=False, upx=False,
               icon=os.path.join(ROOT, "assets", "icon.ico") if sys.platform == "win32" else None)
+    coll = COLLECT(exe, a.binaries, a.datas, name=name, upx=False)

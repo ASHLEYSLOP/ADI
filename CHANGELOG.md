@@ -32,6 +32,8 @@
   receipt says how ADI got the disk.
 - **Your computer keeps off the disk while ADI works.** It can't open, check or repair
   the disk you picked until ADI is done. Other disks aren't affected.
+- **The Windows download is a zip**, and the Linux one holds a folder: unpack it and keep
+  the folder together. ADI no longer unpacks itself to a temporary folder at every start.
 - ADI won't image the disk it's running from.
 - **Clearer messages** when a failure isn't the disk's fault (Greaseweazle
   firmware, no free space, no permission), when there's no way to read a kind of
