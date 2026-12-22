@@ -394,15 +394,10 @@ class Redumper(Method):
                 cwd=out,
             )
             if self._has_image(out, base):
-                # refine re-reads the bad parts, so its count is the up-to-date one.
-                samples = self._error_samples(refine_log)
-                if samples is None:
-                    samples = self._error_samples(log)
-                # A CD audio sample is 4 bytes (16-bit stereo); with no count, say one sector.
-                bad = (samples or 0) * 4 or RAW_CD_SECTOR
                 return Outcome(
                     Status.PARTIAL,
-                    bad_bytes=bad,
+                    # With no count, say one sector.
+                    bad_bytes=self._unread(log, refine_log) or RAW_CD_SECTOR,
                     note=note,
                     description=self._describe(out, base)
                     + "; some sectors had read errors (split with --force-split)",
@@ -421,12 +416,20 @@ class Redumper(Method):
                 return target.id
         return target.id  # "disk4" on macOS, "E:" on Windows
 
-    # redumper reports read errors in two places, and these read each. Neither format has
-    # been checked against a log from a real damaged disc yet (see SMOKE_TEST.md):
-    # - its progress line, e.g. "[ 45%] LBA: 1234/330000, errors: { SCSI: 0, C2: 12 }"
+    # redumper reports read errors in two places, and these read each, going by the source
+    # of the version ADI bundles (cd/cd_dump.ixx and dvd/dvd_dump.ixx in b778). Neither
+    # has been checked against a log from a real damaged disc yet (see SMOKE_TEST.md):
+    # - its progress line, e.g. "[ 45%] LBA: 1234/330000, errors: { SCSIs: 0, C2s: 12 }"
     PROGRESS_ERRORS = re.compile(r"(?:SCSIs?|C2s?|EDC): (\d+)")
-    # - the summary when it finishes, e.g. "  C2: 4816 samples", one line per kind
-    SUMMARY_ERRORS = re.compile(r"^\s*(?:SCSI|C2): (\d+) samples", re.M)
+    # - a summary after each pass: "media errors:" after the first, what didn't read, and
+    #   "correction statistics:" after going over the bad parts, how much of that was got
+    #   back. Then a line per kind: "  C2: 4816 samples" for a CD, "  SCSI: 3" (sectors)
+    #   for a DVD.
+    SUMMARY = re.compile(
+        r"^(?P<what>media errors|correction statistics):"
+        r"|^[ \t]*(?:SCSI|C2|EDC): (?P<count>\d+)(?P<samples> samples)?[ \t]*\r?$",
+        re.M,
+    )
 
     def _parser(self, job):
         def parse(line):
@@ -451,14 +454,24 @@ class Redumper(Method):
         )
 
     @classmethod
-    def _error_samples(cls, log):
-        """The unreadable samples in a redumper log's last summary, or None if it has none."""
-        try:
-            with open(log, encoding="utf-8", errors="replace") as f:
-                counts = cls.SUMMARY_ERRORS.findall(f.read())
-        except OSError:
-            return None
-        return sum(int(x) for x in counts[-2:]) if counts else None  # the last SCSI and C2
+    def _unread(cls, *logs):
+        """How many bytes redumper couldn't read, from its logs in order: what didn't read
+        the first time, less what each later pass got back. 0 if they don't say."""
+        unread, sign = 0, 0
+        for path in logs:
+            try:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except OSError:
+                continue
+            for m in cls.SUMMARY.finditer(text):
+                if m["what"]:
+                    sign = 1 if m["what"] == "media errors" else -1
+                    unread = 0 if sign == 1 else unread
+                else:  # a CD's sample is 4 bytes (16-bit stereo)
+                    each = 4 if m["samples"] else data_sector("optical")
+                    unread += sign * int(m["count"]) * each
+        return max(0, unread)
 
     @staticmethod
     def _describe(out, base):

@@ -78,9 +78,11 @@ Use a game CD that also has CD audio tracks.
 ## redumper's error lines
 
 ADI reads redumper's progress line, like
-`[ 45%] LBA: 1234/330000, errors: { SCSI: 0, C2: 12 }`, and its summary, with lines
-like `  C2: 4816 samples`. Neither format has been checked against a real damaged
-disc. If they're different, "Some parts are hard to read" won't show, and the
+`[ 45%] LBA: 1234/330000, errors: { SCSIs: 0, C2s: 12 }`, and its summaries:
+`media errors:` after the first pass and `correction statistics:` (how much it got
+back) after each later one, with lines like `  C2: 4816 samples`. The formats come from
+redumper's source, and haven't been checked against a real damaged disc. If they're
+different, "Some parts are hard to read" won't show, and the
 receipt's count of bad sectors will be wrong.
 
 - [ ] Read a damaged CD. ADI keeps what redumper prints only in a problem report, so

@@ -43,8 +43,8 @@
   could have made.
 - A tool that hangs is stopped, gently first.
 - Images are saved to the disk before their checksums are worked out.
-- What redumper's second pass left unread is counted, not what its first pass
-  started with.
+- What redumper left unread is counted, not what its first pass started with, or
+  what its second pass got back.
 - A Mac disk that isn't ejected is mounted again, if it was mounted before.
 - On Windows, a disk's size is never guessed.
 - A different disk put in the drive after you picked one isn't imaged.

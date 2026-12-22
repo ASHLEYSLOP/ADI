@@ -231,28 +231,49 @@ def test_redumper_errors_then_refine_and_split_work(tmp_path, monkeypatch, redum
     assert steps == ["disc", "refine", "split"] and outcome.status == "complete"
 
 
+def redumper_log(what, scsi, c2, unit=" samples"):
+    """The summary redumper b778 prints after a pass (cd_dump.ixx; dvd_dump.ixx has no unit)."""
+    second = "C2" if unit else "EDC"
+    return f"{what}: \n  SCSI: {scsi}{unit}\n  {second}: {c2}{unit}\n"
+
+
 def test_redumper_force_split_is_partial_with_error_samples(tmp_path, monkeypatch, redumper):
-    log = "SCSI: 3 samples\nC2: 1 samples\nerror: SCSI/read/data errors detected\nSCSI: 10 samples\nC2: 5 samples\n"
+    log = redumper_log("media errors", 10, 5) + "error: SCSI/read/data errors detected\n"
     outcome, steps, _, _ = run_redumper(
         tmp_path, monkeypatch, dump_only(1, log), nothing(0), nothing(1), image_step(1)
     )
     assert steps == ["disc", "refine", "split", "split"]
     assert outcome.status == "partial" and outcome.bad_bytes == (10 + 5) * 4
-    assert outcome.note == "error: SCSI/read/data errors detected"
+    assert outcome.note == (
+        "media errors: SCSI: 10 samples / error: SCSI/read/data errors detected"
+    )
     assert outcome.description.endswith("; some sectors had read errors (split with --force-split)")
 
 
-def test_redumper_partial_counts_what_refine_left_unread(tmp_path, monkeypatch, redumper):
-    disc_log = "SCSI: 10 samples\nC2: 5 samples\n"
+@pytest.mark.parametrize(
+    "got_back, unread, unit, each",
+    [
+        ((4, 1), 600 + 300 - 5 - 100, " samples", 4),
+        ((0, 0), 600 + 300 - 100, " samples", 4),  # nothing more: not "one sector"
+        ((4, 1), 600 + 300 - 5 - 100, "", 2048),  # a DVD's are sectors
+    ],
+)
+def test_redumper_partial_counts_what_refine_left_unread(
+    tmp_path, monkeypatch, redumper, got_back, unread, unit, each
+):
+    # Going over the bad parts, redumper says how much it got back, not what's left. It
+    # does that once as part of "disc", then again when ADI asks it to refine.
+    disc_log = redumper_log("media errors", 600, 300, unit)
+    disc_log += redumper_log("correction statistics", 100, 0, unit)
 
-    def refine(cmd, log_path):  # refine got most of it back
-        write(log_path, "SCSI: 0 samples\nC2: 2 samples\n")
+    def refine(cmd, log_path):
+        write(log_path, redumper_log("correction statistics", got_back[0], got_back[1], unit))
         return 0
 
     outcome, _, _, _ = run_redumper(
         tmp_path, monkeypatch, dump_only(1, disc_log), refine, nothing(1), image_step(1)
     )
-    assert outcome.status == "partial" and outcome.bad_bytes == 2 * 4
+    assert outcome.status == "partial" and outcome.bad_bytes == unread * each
 
 
 def test_redumper_force_split_with_no_counts_assumes_one_sector(tmp_path, monkeypatch, redumper):
