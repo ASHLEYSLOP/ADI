@@ -764,7 +764,8 @@ class Ddrescue(Method):
         percent = percent_parser(job, r"pct rescued:\s*([\d.]+)%")
 
         def parse(line):
-            if re.match(r"\s*(?:Trimming|Scraping|Retrying)", line):  # what didn't read
+            # Trimming and scraping come first: they try each sector near a bad one once.
+            if re.match(r"\s*Retrying", line):
                 job.retries.start()
             percent(line)
 

@@ -93,10 +93,11 @@ The limits are guesses still to be measured (SMOKE_TEST.md).
 
 A drive can take many seconds to give up on each bad sector, so a job spends at most
 2 hours on them (`rescue.RETRY_LIMIT`, ADI-006). One `RetryClock` per job adds up the time
-its methods spend going over the unread parts (redumper's REFINE step, the later passes of
-ADI's copier, ddrescue's trimming, scraping and retrying), and all of any later method once
-there's a copy with parts missing. A first pass with no copy yet isn't limited, however
-long it takes: that's what gets the most back. At the limit the method stops as it does
+its methods spend going over the unread parts (redumper's REFINE step, the retries of ADI's
+copier and ddrescue), and all of any later method once there's a copy with parts missing.
+With no copy yet, a first pass isn't limited, however long it takes, nor is trying each
+sector in the parts it skipped once: that's what gets the most back, and the good sectors
+next to a bad one would be lost without it. At the limit the method stops as it does
 for Stop, what it read is kept, the methods left are skipped, and the receipt has a "Time
 limit:" line. redumper's image is then made with a forced split, and is never called
 complete.

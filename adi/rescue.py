@@ -33,7 +33,8 @@ RETRY_PAUSE_SECONDS = 2
 
 # How long ADI may spend, over a whole job, on parts of a disk that won't read. Each one
 # can take the drive seconds to give up on, so without a limit a badly scratched CD could
-# take days. The first pass over a disk isn't limited: that's what gets the most back.
+# take days. Until there's a copy, trying each sector once isn't limited: that's what gets
+# the most back, and a good sector next to a bad one is only read on its own.
 RETRY_LIMIT = 2 * 60 * 60  # seconds
 
 
@@ -140,7 +141,8 @@ def rescue_copy(
 
     Returns a RescueResult. Pass one in as `result` to see what was read even if the
     copy is stopped partway (Cancelled, TimeLimit, DiskGone): it's kept up to date as it
-    goes. `on_retry` is called when the first pass is over and the unread parts are next.
+    goes. `on_retry` is called once every sector has been tried on its own (or read in a
+    chunk), before the ones that still won't read are tried again.
     """
     result = RescueResult() if result is None else result
     result.sector_size = ss = dev.sector_size
@@ -179,11 +181,11 @@ def rescue_copy(
                 last = now
 
         # Pass 2, then `retries` more: each sector still unread, one at a time.
-        if result.bad and on_retry:
-            on_retry()
         for round_ in range(1 + retries):
             if not result.bad:
                 break
+            if round_ == 1 and on_retry:
+                on_retry()
             todo, result.bad = result.bad, []
             for i, s in enumerate(todo):
                 try:

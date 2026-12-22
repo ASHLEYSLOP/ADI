@@ -418,34 +418,70 @@ def slow_disk(clock, sectors, bad, seconds):
 
 
 def test_the_copier_stops_retrying_at_the_time_limit_and_keeps_what_it_read(tmp_path, monkeypatch):
-    # The first 128 sectors are read as one chunk. Going over them one by one, 2-9 are bad.
+    # The first 128 sectors are read as one chunk. Tried one by one, all but 2-9 read.
     job, clock = limited_job(tmp_path, limit=50)
     dev = slow_disk(clock, 1024, set(range(2, 10)), seconds=10)
     monkeypatch.setattr(methods.rawdev, "device_path", lambda *a: "disk")
     monkeypatch.setattr(methods.rawdev, "open_device", lambda path, kind: dev)
     later = Scripted("later", Outcome("complete"))
     best, attempts = orchestrate(job, [RescueCopy(), later])
-    # 2-6 took the 50 s; the first chunk's 10 s came before the retries, so don't count.
-    assert best.status == "partial" and best.bad_bytes == (128 - 2) * 512
+    # Trying 2-6 again took the 50 s. Trying each sector once came first, so doesn't count.
+    assert best.status == "partial" and best.bad_bytes == 8 * 512
     assert best.missing == (
-        "126 sectors couldn't be read (it was stopped while trying them again). "
+        "8 sectors couldn't be read (it was stopped while trying them again). "
         "They're filled with zeros."
     )
     assert not later.ran and attempts[1].skipped
     assert attempts[1].note == "the time for hard-to-read parts was used up"
     with open(os.path.join(best.dir, "GAME.img"), "rb") as f:
         image = f.read()
-    assert image[:1024] == dev.data[:1024] and image[128 * 512 :] == dev.data[128 * 512 :]
+    assert image[:1024] == dev.data[:1024] and image[10 * 512 :] == dev.data[10 * 512 :]
 
 
-def test_a_first_pass_isnt_limited(tmp_path, monkeypatch):
+def test_a_first_try_at_each_sector_isnt_limited(tmp_path, monkeypatch):
     job, clock = limited_job(tmp_path, limit=50)
     dev = slow_disk(clock, 1024, {0, 200, 400, 600, 800, 1000}, seconds=10)
     monkeypatch.setattr(methods.rawdev, "device_path", lambda *a: "disk")
     monkeypatch.setattr(methods.rawdev, "open_device", lambda path, kind: dev)
     best, _ = orchestrate(job, [RescueCopy()])
-    # Six bad chunks took 60 s, and then five bad sectors 50 s, so the sixth stays unread.
-    assert job.retries.reached and best.bad_bytes < 128 * 6 * 512
+    # Six bad chunks took 60 s and their six bad sectors 60 s, before the 50 s began.
+    assert job.retries.reached and best.bad_bytes == 6 * 512
+
+
+def test_good_sectors_are_kept_when_an_earlier_method_used_up_the_time(tmp_path, monkeypatch):
+    # redumper took the whole 2 hours and made no image.
+    job, clock = limited_job(tmp_path, limit=50)
+    job.retries.spent, job.retries.reached = 50, True
+    dev = slow_disk(clock, 1024, {5, 300, 900}, seconds=10)
+    monkeypatch.setattr(methods.rawdev, "device_path", lambda *a: "disk")
+    monkeypatch.setattr(methods.rawdev, "open_device", lambda path, kind: dev)
+    best, _ = orchestrate(job, [Scripted("redumper", Outcome("failed")), RescueCopy()])
+    assert best.status == "partial" and best.bad_bytes == 3 * 512
+
+
+def test_with_a_copy_already_every_try_at_a_sector_is_limited(tmp_path, monkeypatch):
+    job, clock = limited_job(tmp_path, limit=50)
+    dev = slow_disk(clock, 1024, set(range(2, 10)), seconds=10)
+    monkeypatch.setattr(methods.rawdev, "device_path", lambda *a: "disk")
+    monkeypatch.setattr(methods.rawdev, "open_device", lambda path, kind: dev)
+    copy = Scripted("first", Outcome("partial", bad_bytes=512))
+    best, attempts = orchestrate(job, [copy, RescueCopy()])
+    assert best is attempts[0] and attempts[1].stopped and clock.now == 50
+
+
+def test_only_ddrescues_retrying_counts_towards_the_limit(tmp_path, monkeypatch):
+    job, clock = limited_job(tmp_path, limit=100)
+
+    def run_tool(job, cmd, log_path, parse):
+        for step in ("Copying non-tried", "Trimming failed", "Scraping failed", "Retrying bad"):
+            parse(f"{step} blocks... Pass 1 (forwards)")
+            clock.now += 60
+        job.retries.stop()
+        return ddrescue_step(0, BAD_MAP)(cmd, log_path)
+
+    monkeypatch.setattr(methods, "run_tool", run_tool)
+    Ddrescue().run(job, out_dir(tmp_path))
+    assert job.retries.spent == 60
 
 
 class TakesTime(Method):

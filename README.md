@@ -129,8 +129,9 @@ parts one sector at a time, then a few retries. For a CD known to have more than
 copier that reads only the data track is skipped once there's a copy with every track, or a copy of
 the data track with nothing unreadable.
 
-A damaged disk can take a long time. ADI spends at most 2 hours going back over the parts that won't
-read. Then it keeps everything it has read, and the receipt says the limit was reached.
+A damaged disk can take a long time. Once ADI has tried every sector, it spends at most 2 hours going
+back over the ones that won't read. Then it keeps everything it has read, and the receipt says the
+limit was reached.
 
 ADI only ever offers removable disks: CDs, DVDs, floppies, Zip disks and memory cards (and, on
 Windows and Linux, most USB sticks; a Mac counts those as external drives). It never touches the
