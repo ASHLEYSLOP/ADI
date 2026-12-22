@@ -16,6 +16,24 @@ log, and open an issue saying which drive, disk and computer it was.
   `ADI_DEV_FAIL` set to its name, e.g. `ADI_DEV_FAIL=redumper`. Names: `redumper`,
   `rescue` (ADI's copier), `hdiutil`, `cdrdao`, `ddrescue`, `dd`.
 
+## What has never run on real hardware
+
+These were built and tested with stand-ins and disk images only, so start with them:
+
+- **Keeping the computer off the disk while ADI works** (Mac, Linux). GitHub's machines try
+  it on disk images. Never on a real drive, a CD, or a disk put in by hand.
+- **Naming the app that has a disk open, and locking every partition** (Windows). GitHub's
+  machines try both on a disk image with two partitions. Never on a card, a Zip disk or a
+  floppy, nor on anyone's own Windows with its usual programs running.
+- **Calling a copy of one partition incomplete** (Windows). The sizes were checked on that
+  disk image; the whole path, in the app, never.
+- **The time limit on damaged disks.** Never with a damaged disk, and never with redumper,
+  cdrdao or ddrescue: only with stand-ins for them.
+- **What redumper couldn't read, in the receipt.** Worked out from redumper's source code,
+  never from a real damaged disc.
+- **The Windows and Linux apps as a folder.** They start and pass their self-test on GitHub's
+  machines. Never used there to read a disk, nor started by hand.
+
 ## Limits that are guesses
 
 A tool that prints nothing for this long counts as stuck and is stopped. A drive
