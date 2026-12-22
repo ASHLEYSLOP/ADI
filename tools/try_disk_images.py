@@ -138,11 +138,12 @@ def try_windows(folder):
         got.finish(ejected=False)
         check("it can be written to again afterwards", writable("S:\\") and writable("T:\\"))
 
-        for what, letter, mode, writing in (
-            ("reading from the partition picked", "S", "r", False),
-            ("writing to the other partition", "T", "a", True),
+        for what, path, mode, writing in (
+            ("reading from the partition picked", "S:\\file.txt", "r", False),
+            ("writing to the other partition", "T:\\file.txt", "a", True),
+            ("with the partition itself open", "\\\\.\\S:", "r+b", False),
         ):
-            p = started(*python(HOLD, f"{letter}:\\file.txt", mode))
+            p = started(*python(HOLD, path, mode))
             began = time.monotonic()
             users = winapi.volume_users(["\\\\.\\S:", *others])
             took = f"{time.monotonic() - began:.2f} s"

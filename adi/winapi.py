@@ -510,7 +510,9 @@ def volume_users(paths):
 
     def look(pid, access, name):
         if on_them(name):
-            writing = bool(access & (FILE_WRITE_DATA | FILE_APPEND_DATA))
+            # Something with the volume itself open isn't writing a file: File Explorer
+            # opens it to ask about the disk.
+            writing = bool(access & (FILE_WRITE_DATA | FILE_APPEND_DATA)) and name not in devices
             found[pid] = found.get(pid, False) or writing
 
     _name_each(handles, look)
