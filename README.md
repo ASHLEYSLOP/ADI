@@ -5,7 +5,7 @@
 A tiny app with one button, **Make Image**, that makes a complete copy (an "image") of a floppy disk,
 CD, DVD, Zip disk or memory card and saves it in your Downloads folder. It copies every sector, so
 deleted files and unused space come along too: that's what preservationists need. Vibe-coded by
-Ashley Rojas with Claude. Version 0.1.1, for Mac, Windows and Linux. What's new:
+Ashley Rojas with Claude. Version 0.2.0, for Mac, Windows and Linux. What's new:
 [CHANGELOG.md](CHANGELOG.md).
 
 ## Download
@@ -14,7 +14,7 @@ From the [Releases page](https://github.com/ASHLEYSLOP/ADI/releases), pick the o
 - **Mac with Apple Silicon** (M1, M2, M3…): `…-Mac-AppleSilicon.zip`
 - **Mac with Intel**: `…-Mac-Intel.zip`. Not sure which Mac you have? Apple menu › About This Mac:
   it says "Chip: Apple M…" or "Processor: … Intel …".
-- **Windows**: `…-Windows.exe`
+- **Windows**: `…-Windows.zip`
 - **Linux**: `…-Linux.tar.gz`
 
 ## Opening it the first time
@@ -26,10 +26,13 @@ double-click it. When the Mac says it "could not verify" the app, click **Done**
 **System Settings › Privacy & Security**, scroll down to where it mentions Ashley's Disk Imager, click
 **Open Anyway** and enter your password. After that it opens like any other app.
 
-**Windows:** double-click the .exe. If a blue "Windows protected your PC" box appears, click
+**Windows:** right-click the zip, choose **Extract All…**, then open the *Ashley's Disk Imager* folder
+it makes and double-click *Ashley's Disk Imager*. Keep everything in that folder together: the app
+needs the `_internal` folder beside it. If a blue "Windows protected your PC" box appears, click
 **More info**, then **Run anyway**.
 
-**Linux:** unpack it and run `./ashleys-disk-imager`.
+**Linux:** unpack it, and run `ashleys-disk-imager` from the folder it makes. Keep the `_internal`
+folder beside it.
 
 ## Using it
 1. Plug in your drive and put the disk in. (Floppies: write-protect them first. On a 3½-inch disk,
@@ -46,9 +49,12 @@ If you have more than one disk in, ADI asks which one. If something's wrong it s
 ("Have you plugged in your drive?", "The disk was taken out before I finished", and so on).
 
 **If another app is using the disk,** ADI waits for it to let go. Your computer's own helpers,
-like Spotlight or a search indexer, are simply taken over. If a real app is using it, ADI asks
-(on a Mac or Linux): **Image anyway**, **Try again** or **Cancel**. ADI only reads, so taking over
-never changes the disk, but anything that app was saving to it could be lost.
+like Spotlight or a search indexer, are simply taken over. If a real app is using it, ADI asks:
+**Image anyway**, **Try again** or **Cancel**. ADI only reads, so this never changes the disk. On a
+Mac or Linux, anything that app was saving to it could be lost. On Windows the app keeps the disk,
+and could change it while ADI reads. Otherwise your computer can't open, change or repair the disk
+while ADI works. It may have done so already when you put the disk in, so write-protect floppies
+first.
 
 **Stopping:** click **Stop** under the progress bar, or close the window. ADI keeps what it has read
 so far in a folder whose name ends in **CANCELLED**, and its receipt says what's missing. The same
@@ -123,6 +129,10 @@ parts one sector at a time, then a few retries. For a CD known to have more than
 copier that reads only the data track is skipped once there's a copy with every track, or a copy of
 the data track with nothing unreadable.
 
+A damaged disk can take a long time. Once ADI has tried every sector, it spends at most 2 hours going
+back over the ones that won't read. Then it keeps everything it has read, and the receipt says the
+limit was reached.
+
 ADI only ever offers removable disks: CDs, DVDs, floppies, Zip disks and memory cards (and, on
 Windows and Linux, most USB sticks; a Mac counts those as external drives). It never touches the
 computer's own disk or external hard drives.
@@ -140,6 +150,7 @@ python -m pip install -r requirements-dev.txt   # exact versions of everything
 python -m pytest                          # tests; no drives needed
 ruff format --check . && ruff check .     # formatting and lint
 python tools/typecheck.py                 # type checks, as Mac, Windows and Linux
+zizmor .github/workflows                  # security of the GitHub workflow
 python packaging/fetch_tools.py           # downloads redumper into vendor/
 python ADI.py                             # runs the app
 python -m PyInstaller --noconfirm packaging/adi.spec   # builds it into dist/
@@ -153,6 +164,7 @@ by `packaging/make_icons.py`.
 **Testing without drives:** on a Mac, `ADI_DEV_ALLOW_VIRTUAL=1` offers attached disk images
 (`hdiutil attach -nomount floppy.img`) as if they were floppies; Windows and Linux ignore it.
 `ADI_DEV_FAIL=rescue,hdiutil` makes those methods fail so you can watch the fallbacks;
+`ADI_DEV_RETRY_LIMIT=60` gives up on unreadable parts after 60 seconds instead of 2 hours;
 `ADI_DEV_AUTOCLICK=1` presses the button once at startup. `"<app>" --self-test OUT` checks a build.
 
 **More:** [ARCHITECTURE.md](ARCHITECTURE.md) says how ADI works and why its odd parts are odd.

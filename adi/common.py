@@ -53,6 +53,10 @@ class Cancelled(Exception):
     """The person closed the window while imaging."""
 
 
+class TimeLimit(Exception):
+    """ADI has spent as long as it may on parts of the disk that won't read (RetryClock)."""
+
+
 class DiskGone(Exception):
     """The disk or drive went away partway through."""
 
@@ -157,6 +161,13 @@ _RESERVED = {
     *(f"COM{i}" for i in range(1, 10)),
     *(f"LPT{i}" for i in range(1, 10)),
 }
+
+
+def how_long(seconds):
+    """A length of time in words: "45 seconds", "20 minutes", "2 hours"."""
+    if seconds < 120:
+        return f"{seconds:.0f} seconds"
+    return f"{seconds / 60:.0f} minutes" if seconds < 7200 else f"{seconds / 3600:g} hours"
 
 
 def safe_name(text, fallback):

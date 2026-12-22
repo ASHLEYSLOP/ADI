@@ -17,11 +17,15 @@ stake is anything another app was saving to it. As Ashley decided:
     keeps trying every 2 seconds while it waits.
 - "Busy" never stops ADI. How it got the disk goes in the receipt's "Disk access:"
   line.
+- From before it first asks until it's done, ADI keeps the system from mounting the disk
+  again, which could check, repair and so change it: guard(). Only this disk, and never
+  past the end of the worker, however it ends. If that can't be done, ADI carries on and
+  the receipt says so.
 
 Each system's part is a class with the same few methods: MacDisk (diskutil),
-WinDisk (a volume lock; Windows can't yet name what holds a disk, so it never asks)
-and LinuxDisk (every mount; read-only rather than forced). take_disk() is the part
-they share, and judge() sorts what holds a disk.
+WinDisk (a lock on its volumes; it never forces) and LinuxDisk (every mount; read-only
+rather than forced). take_disk() is the part they share, and judge() sorts what holds a
+disk.
 """
 
 import errno
@@ -49,6 +53,7 @@ from adi.common import (
     disk_type,
     run_quiet,
 )
+from adi.macapi import MountBlock, mac_repairing, volume_users
 
 log = logging.getLogger(__name__)
 
@@ -64,6 +69,8 @@ ASK_RETRY = 2  # while the question is open, how often to try again
 # (an Amiga or unformatted floppy never is).
 AS_IS = "read while mounted read-only (the disk can't be written)"
 NOT_MOUNTED = "read as it was, not mounted (the disk can't be written)"
+# Added to that line when the disk was let go of, but couldn't be kept from mounting again.
+NOT_GUARDED = "; ADI couldn't keep the computer from opening it again during the read"
 
 # What a disk's holder is, by program name: the system's own helpers, which are
 # taken over without asking, even while they write (Spotlight keeps its index on the
@@ -108,6 +115,28 @@ HELPERS = {
     "baloo_file": "the desktop's search",
     "baloo_file_extractor": "the desktop's search",
     "clamonacc": "the virus scanner",
+    # Windows (names ending in .exe are compared in lower case)
+    "explorer.exe": "File Explorer",
+    "dllhost.exe": "File Explorer",  # makes its thumbnails
+    "prevhost.exe": "File Explorer",  # its preview pane
+    "searchindexer.exe": "Windows Search",
+    "searchprotocolhost.exe": "Windows Search",
+    "searchfilterhost.exe": "Windows Search",
+    "msmpeng.exe": "Microsoft Defender",
+    "avastsvc.exe": "Avast",
+    "avgsvc.exe": "AVG",
+    "avp.exe": "Kaspersky",
+    "bdservicehost.exe": "Bitdefender",
+    "vsserv.exe": "Bitdefender",  # older versions
+    "coreserviceshell.exe": "Trend Micro",
+    "ntrtscan.exe": "Trend Micro",  # for businesses
+    "ekrn.exe": "ESET",
+    "mbamservice.exe": "Malwarebytes",
+    "mcshield.exe": "McAfee",
+    "nortonsvc.exe": "Norton",
+    "sophosfilescanner.exe": "Sophos",
+    "sophosfs.exe": "Sophos",
+    "svchost.exe": "Windows",
 }
 FILE_MANAGERS = {
     "nautilus",
@@ -119,9 +148,16 @@ FILE_MANAGERS = {
     "pcmanfm",
     "pcmanfm-qt",
     "kioworker",  # does Dolphin's copying
+    "explorer.exe",
 }
 NOBODY = {"kernel_task", "launchd", "diskarbitrationd"}  # the system itself
-SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh"}
+# A shell, and what to call the window it's in when nothing says.
+SHELLS = {
+    **dict.fromkeys(("sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh"), "Terminal"),
+    "cmd.exe": "Command Prompt",
+    "powershell.exe": "PowerShell",
+    "pwsh.exe": "PowerShell",
+}
 
 
 @dataclass
@@ -132,6 +168,7 @@ class Holder:
     program: str  # its path, or just its name
     parent: str = ""  # its parent's program: for a shell, the terminal app it's in
     writing: bool = False  # has a file on the disk open for writing, where that's known
+    name: str = ""  # what the program calls itself, where that's known (Windows)
 
 
 @dataclass
@@ -141,18 +178,24 @@ class Judged:
     why: str = ""  # what it's doing, if that's known
 
 
+def file_name(program):
+    """A program's file name, in lower case if it's a Windows one (notepad.exe)."""
+    name = re.split(r"[/\\]", program)[-1]
+    return name.lower() if name.lower().endswith(".exe") else name
+
+
 def app_name(program):
     """What to call a program: its app's name if it's inside one, else its own name."""
-    parts = program.split("/")
-    for part in parts:
+    for part in program.split("/"):
         if part.endswith(".app"):
             return part[: -len(".app")]
-    return parts[-1]
+    name = re.split(r"[/\\]", program)[-1]
+    return name[: -len(".exe")] if name.lower().endswith(".exe") else name
 
 
 def judge(holder):
     """Whether what holds the disk is nobody, one of the system's helpers, or an app."""
-    base = os.path.basename(holder.program).lstrip("-")  # ps calls a login shell "-zsh"
+    base = file_name(holder.program).lstrip("-")  # ps calls a login shell "-zsh"
     if holder.pid <= 0 or not base or base in NOBODY:
         return Judged("nobody")
     if base in HELPERS:
@@ -162,8 +205,8 @@ def judge(holder):
     if base in SHELLS:
         terminal = app_name(holder.parent) if ".app/" in holder.parent else ""
         why = "" if holder.writing else "a window's current folder is on it"
-        return Judged("app", terminal or "Terminal", why)
-    return Judged("app", app_name(holder.program))
+        return Judged("app", terminal or SHELLS[base], why)
+    return Judged("app", holder.name or app_name(holder.program))
 
 
 @dataclass
@@ -211,7 +254,10 @@ def take_disk(job, disk, budget, clock=time.monotonic, sleep=time.sleep):
     back: a Mac disk with several volumes may be part unmounted, and a Windows volume
     opened to lock."""
     try:
-        return get_disk_to_adi(job, disk, budget, clock, sleep)
+        got = get_disk_to_adi(job, disk, budget, clock, sleep)
+        if not disk.guarded:
+            got.words += NOT_GUARDED
+        return got
     except BaseException:
         Access("", disk).finish(ejected=False)
         raise
@@ -221,6 +267,7 @@ def get_disk_to_adi(job, disk, budget, clock, sleep):
     """take_disk(), up to having the disk."""
     if disk.read_only():
         return Access(disk.as_is(), disk)
+    disk.guard()
     began = clock()
     tries = 0
     while True:
@@ -326,82 +373,6 @@ def lsof_holders(output):
     return [h for pid, h in found.items() if pid != os.getpid()]
 
 
-def volume_users(place):
-    """The processes that keep the volume holding `place` from unmounting, from
-    libproc (as root it sees every process), or None if it can't be asked.
-
-    It's the check Disk Arbitration itself makes before an unmount, so it leaves out
-    opens that only watch for changes (O_EVTONLY), which is what a Finder window, or
-    an app watching a folder, holds. Those don't stop an unmount."""
-    import ctypes
-
-    all_pids, is_volume, not_watches = 1, 1, 2  # PROC_ALL_PIDS, PROC_LISTPIDSPATH_*
-    try:
-        call = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True).proc_listpidspath
-    except (OSError, AttributeError):
-        return None
-    call.argtypes = [
-        ctypes.c_uint32,
-        ctypes.c_uint32,
-        ctypes.c_char_p,
-        ctypes.c_uint32,
-        ctypes.c_void_p,
-        ctypes.c_int,
-    ]
-    call.restype = ctypes.c_int
-    room = 4096
-    while True:
-        pids = (ctypes.c_int * room)()
-        size = call(
-            all_pids, 0, os.fsencode(place), is_volume | not_watches, pids, ctypes.sizeof(pids)
-        )
-        if size < 0:
-            log.warning("libproc couldn't list who uses %s: errno %s", place, ctypes.get_errno())
-            return None
-        if size < ctypes.sizeof(pids) or room >= 1 << 20:  # not full, so that's everyone
-            return {pids[i] for i in range(size // ctypes.sizeof(ctypes.c_int))}
-        room *= 4
-
-
-def mac_repairing(names):
-    """Whether Disk Arbitration says macOS is repairing one of the Mac disks or
-    volumes `names` (disk7s1). From macOS 26 FSKit checks a FAT disk inside its own
-    process, with no fsck to see; this is how to see it. False before macOS 26, which
-    doesn't say, and anywhere Disk Arbitration can't be asked."""
-    import ctypes
-
-    void = ctypes.c_void_p
-    try:
-        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
-        da = ctypes.CDLL("/System/Library/Frameworks/DiskArbitration.framework/DiskArbitration")
-        key = void.in_dll(da, "kDADiskDescriptionRepairRunningKey").value  # macOS 26+
-        true = void.in_dll(cf, "kCFBooleanTrue").value
-    except (OSError, ValueError, AttributeError):
-        return False
-    cf.CFRelease.argtypes = [void]
-    cf.CFDictionaryGetValue.argtypes, cf.CFDictionaryGetValue.restype = [void, void], void
-    da.DASessionCreate.argtypes, da.DASessionCreate.restype = [void], void
-    da.DADiskCreateFromBSDName.argtypes = [void, void, ctypes.c_char_p]
-    da.DADiskCreateFromBSDName.restype = void
-    da.DADiskCopyDescription.argtypes, da.DADiskCopyDescription.restype = [void], void
-    session = da.DASessionCreate(None)
-    if not session:
-        return False
-    try:
-        for name in names:
-            disk = da.DADiskCreateFromBSDName(None, session, name.encode())
-            about = da.DADiskCopyDescription(disk) if disk else None
-            repairing = bool(about) and cf.CFDictionaryGetValue(about, key) == true
-            for made in (about, disk):
-                if made:
-                    cf.CFRelease(made)
-            if repairing:
-                return True
-        return False
-    finally:
-        cf.CFRelease(session)
-
-
 class MacDisk:
     """A Mac's part: diskutil, and the disk's own `diskN` name."""
 
@@ -415,6 +386,9 @@ class MacDisk:
         self.id = target.id
         self.virtual = target.extra.get("virtual")  # a disk image, for testing
         self.was_mounted: bool | None = None  # before ADI first asked: what to put back
+        self.was_checked = False  # macOS was checking it when ADI wanted it
+        self.guarded = True  # unless guard() can't
+        self._block: MountBlock | None = None
         self._listing: str | None = None
 
     def listing(self):
@@ -444,21 +418,31 @@ class MacDisk:
         behind. This happens to a FAT disk taken out without ejecting it. Up to macOS
         15 an fsck process for it does that; from macOS 26 FSKit does, and Disk
         Arbitration says so (mac_repairing)."""
-        if mac_repairing(mac_names(self.ids(), self.listing())):
-            return True
-        code, out = run_quiet(["ps", "-axo", "command="], timeout=10)
-        ids = "|".join(map(re.escape, self.ids()))
-        disk = re.compile(rf"/dev/r?(?:{ids})(s\d+)?\b")
-        return code == 0 and any("fsck" in line and disk.search(line) for line in out.splitlines())
+        checking = mac_repairing(mac_names(self.ids(), self.listing()))
+        if not checking:
+            code, out = run_quiet(["ps", "-axo", "command="], timeout=10)
+            ids = "|".join(map(re.escape, self.ids()))
+            disk = re.compile(rf"/dev/r?(?:{ids})(s\d+)?\b")
+            lines = out.splitlines() if code == 0 else []
+            checking = any("fsck" in line and disk.search(line) for line in lines)
+        self.was_checked = self.was_checked or checking
+        return checking
 
     def mounted(self):
         """Whether any of the disk's volumes is mounted (or `mount` can't say)."""
         code, out = run_quiet(["mount"], timeout=10)
         return code != 0 or bool(mac_mounts(self.ids(), out))
 
+    def guard(self):
+        """Keeps macOS from mounting anything on the disk until finish()."""
+        self.was_mounted = self.mounted()
+        self._block = MountBlock(self.id)
+        self.guarded = self._block.start()
+
     def let_go(self, timeout):
-        if self.was_mounted is None:
-            self.was_mounted = self.mounted()
+        # macOS checks a disk to mount it, so one it was checking counts as mounted. The
+        # check may also have ended, and the disk been mounted, since guard() looked.
+        self.was_mounted = self.was_mounted or self.was_checked or self.mounted()
         code, out = run_quiet(["diskutil", "unmountDisk", self.id], timeout=timeout)
         log.info("diskutil unmountDisk %s: %s %s", self.id, code, out.strip())
         answer = mac_answer(code, out)
@@ -519,24 +503,30 @@ class MacDisk:
         return "macOS wouldn't let go, possibly because of read errors; read anyway"
 
     def finish(self, ejected):
-        """Mounts the disk again, to show it in Finder, if it was mounted before ADI
-        asked for it and it's still in. (Mounting an Amiga or unformatted floppy that
+        """Mounts the disk again, to show it in Finder, if it was mounted (or about to be)
+        before ADI asked for it and it's still in. (Mounting an Amiga or unformatted floppy that
         never was would only bring up macOS's "Initialize…" box.)"""
+        if self._block:
+            self._block.stop()
         if self.was_mounted and not ejected and not self.virtual:
             run_quiet(["diskutil", "mountDisk", self.id])
 
 
 def take_mac_disc(target):
     """A CD or DVD on a Mac: redumper needs it to itself, and taking a disc can't
-    change it, so it's let go of, or taken, with no waiting and no question."""
+    change it, so it's let go of, or taken, with no waiting and no question. macOS is kept
+    from mounting it again when redumper lets go, which would be in the next method's way."""
     disk = MacDisk(target)
+    disk.guard()
     answer = disk.let_go(TRY_AT_LEAST)
-    if answer.free:
-        return Access("let go normally", disk)
     who = names([judge(h) for h in answer.holders])
-    if disk.force():
-        return Access(f"taken{' from ' + who if who else ''} (a disc can't be changed)", disk)
-    return Access("macOS wouldn't let go, so it was read while in use", disk)
+    if answer.free:
+        words = "let go normally"
+    elif disk.force():
+        words = f"taken{' from ' + who if who else ''} (a disc can't be changed)"
+    else:
+        words = "macOS wouldn't let go, so it was read while in use"
+    return Access(words + ("" if disk.guarded else NOT_GUARDED), disk)
 
 
 # ---------------------------------------------------------------- Windows
@@ -556,25 +546,101 @@ def win_answer(error):
     return Answer(give_up=True)
 
 
+class DiskLock:
+    """A lock on every volume on the disk (E:, and F: on the same card), as one: the
+    whole device may be read, so nothing should change any of it meanwhile."""
+
+    def __init__(self, locks):
+        self.locks = locks
+        self.held: list[Any] = []
+        self.refused = locks[0]  # the one last refused, for `opened`
+
+    @property
+    def opened(self):
+        return self.refused.opened
+
+    @property
+    def paths(self):
+        return [lock.path for lock in self.locks]
+
+    def try_lock(self):
+        """Tries each volume not locked yet: 0 once all are, or the first's error."""
+        first = 0
+        for lock in self.locks:
+            if lock in self.held:
+                continue
+            error = lock.try_lock()
+            if error == 0:
+                self.held.append(lock)
+            elif first == 0:
+                first, self.refused = error, lock
+        return first
+
+    def release(self):
+        self.held = []
+        for lock in self.locks:
+            lock.release()
+
+
+def disk_lock(target):
+    """The lock on the Windows disk `target` (see DiskLock), or None on other systems."""
+    if not IS_WIN:
+        return None
+    from adi import winapi
+
+    paths = ["\\\\.\\" + target.id, *other_volumes(target)]
+    log.info("the volumes on the disk are %s", paths)
+    return DiskLock([winapi.VolumeLock(path) for path in paths])
+
+
+def other_volumes(target):
+    """The volumes on the Windows disk `target` besides the one with the letter picked."""
+    if not IS_WIN or not target.extra.get("physical_ok"):
+        return []  # or the letter may not be on the disk its number says
+    from adi import winapi
+
+    return winapi.other_volumes(target.id, target.extra["devnum"])
+
+
+def other_places(target):
+    """Where those volumes are mounted (F:\\)."""
+    if not IS_WIN:
+        return []
+    from adi import winapi
+
+    return [place for volume in other_volumes(target) for place in winapi.mounted_at(volume)]
+
+
+def windows_users(paths):
+    """What has the Windows volumes at `paths` open (see winapi.volume_users)."""
+    if not IS_WIN:
+        return []
+    from adi import winapi
+
+    return winapi.volume_users(paths)
+
+
 class WinDisk:
-    """Windows' part: a lock on the disk's volume (E:), tried every 0.1 s, held while
-    it's read and let go of afterwards. Windows can't yet name what has a disk open,
-    so it never asks: if the lock doesn't come, the disk is read as it is."""
+    """Windows' part: a lock on the disk's volumes (E:), tried every 0.1 s, held while
+    it's read and let go of afterwards. If the lock doesn't come, ADI looks at what has
+    the disk open (winapi.volume_users) and asks about a real app, as on a Mac. It never
+    forces: when it takes over, the disk is read as it is, still in use."""
 
     system = "Windows"
     checking_words = ""
     retry = 0.1
     retry_after_check = 0.0
-    can_ask = False
+    can_ask = True
 
-    def __init__(self, target, lock=None):
+    def __init__(self, target, lock=None, users=None):
         self.letter = target.id
-        if lock is None and IS_WIN:
-            from adi import winapi
-
-            lock = winapi.VolumeLock(target.id)
-        self.lock = lock
+        self.lock = lock or disk_lock(target)
+        self.users = users or windows_users  # what has the volumes at some paths open
+        self.guarded = True  # the lock is the guard, and take() says if there's none
         self.error = 0
+
+    def guard(self):
+        pass
 
     def read_only(self):
         if not IS_WIN:
@@ -603,7 +669,12 @@ class WinDisk:
         return locked if took < 5 else f"{locked} (after {seconds(took)})"
 
     def holders(self):
-        return []
+        if self.error not in WIN_BUSY:  # nothing has it: it won't lock for another reason
+            return []
+        return [
+            Holder(u.pid, u.program, writing=u.writing, name=u.name)
+            for u in self.users(self.lock.paths)
+        ]
 
     def take(self, judged, took, chosen=False):
         if self.error == WIN_DENIED and not self.lock.opened:
@@ -616,9 +687,10 @@ class WinDisk:
             return "couldn't be locked, because the drive wasn't ready, so it was read as it was"
         if self.error in WIN_BUSY:
             log.warning("Windows didn't let ADI lock %s in %s", self.letter, seconds(took))
+            when = ", when you chose Image anyway" if chosen else ""
             return (
-                "Windows kept it in use, so it was read while mounted; something may "
-                "have changed it during the read"
+                f"{names(judged) or 'Windows'} kept it in use, so it was read while mounted"
+                f"{when}; something may have changed it during the read"
             )
         log.error("couldn't lock %s: Windows error %s, which isn't busy", self.letter, self.error)
         return f"couldn't be locked (Windows error {self.error}), so it was read while mounted"
@@ -643,13 +715,24 @@ def umount(path):
     return 0 if libc.umount2(os.fsencode(path), 0) == 0 else ctypes.get_errno()
 
 
+def hold_disk(dev):
+    """Opens the disk `dev` (/dev/sdb) as ADI's own, and returns the open file. Until
+    it's closed, or the worker ends, Linux won't mount the disk or a partition on it,
+    nor let a checker that asks for it alone (fsck.ext4) have it. Reading it is still
+    open to anyone. Fails while something on it is mounted."""
+    return os.open(dev, os.O_RDONLY | os.O_EXCL)
+
+
 class LinuxDisk:
     """Linux's part: every place the disk (/dev/sdb) or its partitions are mounted.
 
     Each is unmounted plainly (never lazily, which only hides a disk that can still
     be written). If something still has it open, what is comes from /proc, and
     taking it over means switching it to read-only, which works while only readers
-    have it open, rather than forcing."""
+    have it open, rather than forcing.
+
+    Once it's unmounted, ADI keeps it open as its own (hold_disk) until it's done, so
+    that nothing can mount it or a partition on it."""
 
     system = "your computer"
     checking_words = ""
@@ -657,10 +740,14 @@ class LinuxDisk:
     retry_after_check = 0.0
     can_ask = True
 
-    def __init__(self, target, proc="/proc", sysfs="/sys", unmount=umount):
+    def __init__(self, target, proc="/proc", sysfs="/sys", unmount=umount, hold=None):
         self.dev, self.name = target.id, os.path.basename(target.id)
         self.proc, self.sysfs, self.unmount = proc, sysfs, unmount
         self.made_read_only: list[str] = []
+        self.hold = hold or hold_disk
+        self.held: int | None = None  # the disk, open as ADI's own
+        self.guarded = True  # unless it's let go of, but can't be held
+        self.disc = target.kind == "optical"  # can't be changed, and cdrdao needs it itself
 
     def _devices(self):
         """The disk's and its partitions' device numbers (8:16) and paths."""
@@ -713,6 +800,18 @@ class LinuxDisk:
     def checking(self):
         return False
 
+    def guard(self):
+        pass  # it can't be held while it's mounted: _keep() does it, once it isn't
+
+    def _keep(self):
+        """Holds the disk, now that it's not mounted, so it can't be mounted again."""
+        if self.held is None and not self.disc:
+            try:
+                self.held = self.hold(self.dev)
+            except OSError as e:
+                log.warning("couldn't keep %s from being mounted: %s", self.dev, e)
+            self.guarded = self.held is not None
+
     def let_go(self, timeout):
         give_up = False
         for path in self.mounts():
@@ -720,7 +819,12 @@ class LinuxDisk:
             log.info("unmounting %s: %s", path, os.strerror(error) if error else "done")
             if error not in (0, errno.EINVAL, errno.ENOENT, errno.EBUSY):
                 give_up = True  # e.g. not permitted: waiting won't help
-        return Answer(free=not self.mounts(), give_up=give_up)
+        if not self.mounts():
+            self._keep()
+        # Asked again, as it may have been mounted again before ADI held it.
+        free = not self.mounts()
+        self.guarded = self.guarded or not free
+        return Answer(free=free, give_up=give_up)
 
     def let_go_words(self, took):
         return "let go normally" if took < 5 else f"let go after {seconds(took)}"
@@ -794,6 +898,7 @@ class LinuxDisk:
         stays so afterwards."""
         mounted = self.mount_table()
         if not mounted:  # it let go after all
+            self._keep()
             return self.let_go_words(took)
         for path, read_only in mounted:
             if read_only:
@@ -818,6 +923,9 @@ class LinuxDisk:
         return f"switched to read-only {when}, because Linux wouldn't let go of it"
 
     def finish(self, ejected):
+        if self.held is not None:
+            os.close(self.held)
+            self.held = None
         for path in self.made_read_only:  # as it was
             run_quiet(["mount", "-o", "remount,rw", path])
 
@@ -888,7 +996,7 @@ def mount_points(target):
     if IS_LINUX:
         return LinuxDisk(target).mounts()
     if IS_WIN:
-        return [target.id + "\\"]
+        return [target.id + "\\", *other_places(target)]
     return []
 
 

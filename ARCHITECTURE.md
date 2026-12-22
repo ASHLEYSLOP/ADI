@@ -27,7 +27,7 @@ The built app is one program. Run again with a first argument, it plays another 
 | `access.py` | Gets the disk to ADI alone before reading it, without a false "busy": waits, sorts what holds it, asks only about real apps. |
 | `methods.py` | The ways to read a disk, and the order they're tried in. |
 | `rescue.py` | ADI's own copier: a fast pass in big chunks, then the failed chunks one sector at a time, then a few more tries at each sector still unread. |
-| `rawdev.py`, `winapi.py` | Opening a whole drive for raw, read-only reading; the Windows calls, written with ctypes. |
+| `rawdev.py`, `winapi.py`, `macapi.py` | Opening a whole drive for raw, read-only reading; the Windows and Mac system calls, written with ctypes. |
 | `disc.py` | Whether a CD has more than its data track (audio tracks, more tracks, more sessions). |
 | `floppy.py` | How much of a floppy's flux image decodes to sectors. |
 | `receipt.py` | The "About this image.txt" saved with every image: what, when, how, what's missing, checksums. |
@@ -91,6 +91,17 @@ read for progress. A tool that prints nothing for longer than its quiet limit
 counts as stuck and is stopped, with Ctrl-C first, then firmly (`methods.stop`).
 The limits are guesses still to be measured (SMOKE_TEST.md).
 
+A drive can take many seconds to give up on each bad sector, so a job spends at most
+2 hours on them (`rescue.RETRY_LIMIT`, ADI-006). One `RetryClock` per job adds up the time
+its methods spend going over the unread parts (redumper's REFINE step, the retries of ADI's
+copier and ddrescue), and all of any later method once there's a copy with parts missing.
+With no copy yet, a first pass isn't limited, however long it takes, nor is trying each
+sector in the parts it skipped once: that's what gets the most back, and the good sectors
+next to a bad one would be lost without it. At the limit the method stops as it does
+for Stop, what it read is kept, the methods left are skipped, and the receipt has a "Time
+limit:" line. redumper's image is then made with a forced split, and is never called
+complete.
+
 ## When a job ends early
 
 If anything was read, it's kept (`worker.run_job`):
@@ -136,6 +147,10 @@ in `access.py`:
   (`busy_over`) if the app lets go.
 - "Busy" never stops ADI. The receipt's "Disk access:" line says what happened, and
   `Access.finish` puts things back afterwards.
+- Until then the system can't mount the disk again, so it can't check it, repair it or
+  otherwise write to it (`guard`). Only the picked disk is kept, and only by the worker
+  process itself, so nothing is left behind however it ends. If that fails, ADI reads the
+  disk as before and the "Disk access:" line says so.
 
 Each system does it its own way:
 
@@ -145,30 +160,38 @@ Each system does it its own way:
   (`volume_users`, libproc's `proc_listpidspath`, the check Disk Arbitration makes),
   which leaves out a Finder window open on the disk: it only watches, and doesn't
   hold the disk. `lsof` adds which of them are writing.
-  Taking over is `diskutil unmountDisk force`. The disk is mounted again afterwards
-  only if it was mounted before ADI asked for it and it's still in (an Amiga or
-  unformatted floppy never is).
-- **Windows** (`WinDisk`): a lock on the volume (`winapi.VolumeLock`), tried every
-  0.1 s and held until the image is made. Windows refuses the first try on purpose.
-  Naming what has a disk open needs a deeper lookup, so Windows never asks: if the
-  lock doesn't come, the disk is read as it is. A locked volume can't be opened again
-  even by ADI, so the drive-letter copy reads through a copy of the lock's handle
-  (`winapi.copy_of_lock`).
+  Taking over is `diskutil unmountDisk force`. From before the first try, for a CD or
+  DVD too, `macapi.MountBlock` answers no when Disk Arbitration asks whether something
+  on the picked drive may be mounted, which comes before macOS checks or repairs it. The
+  drive is told by its device path, which its partitions and APFS volumes share. The
+  disk is mounted again afterwards only if it's still in, and it was mounted before ADI
+  asked for it or macOS was checking it to mount it (an Amiga or unformatted floppy never
+  is).
+- **Windows** (`WinDisk`): a lock on every volume on the disk (`DiskLock`,
+  `winapi.VolumeLock`), with a drive letter or not, as the whole device may be read. It's
+  tried every 0.1 s and held until the image is made. Windows refuses the first try on
+  purpose. If the lock doesn't come, `winapi.volume_users` says what has the disk
+  open, by going through every open file on the computer as Rufus does: Windows has no
+  simpler way that's right. A blocked pipe never says what it is, so those are left out
+  by the access they have, and anything else that doesn't answer is skipped, by later
+  searches too (`STUCK`), as each leaves a thread waiting. ADI never forces here: after Image anyway, the disk is read as it is, still in use. A locked
+  volume can't be opened again even by ADI, so the drive-letter copy reads through a copy
+  of the lock's handle (`winapi.copy_of_lock`).
 - **Linux** (`LinuxDisk`): every mount of the disk and its partitions (from
   `/proc/self/mountinfo`), unmounted with `umount2`, never lazily. What holds it
   comes from `/proc`. Taking over means switching it to read-only, which works while
-  only readers have it open, and is undone afterwards.
+  only readers have it open, and is undone afterwards. Once it's unmounted, ADI holds it
+  open with `O_EXCL` (`hold_disk`), and Linux then refuses to mount it or a partition on
+  it. A udev rule would do that too, but it's a file that would outlive a worker that's
+  killed. A disc isn't held: cdrdao asks for it to itself.
 
-ADI won't image the disk it's running from (`access.runs_from`).
+ADI won't image the disk it's running from (`access.runs_from`), whichever of its partitions
+ADI is on.
 
 Not done yet, each a separate change:
 
-- Stopping the system mounting disks in the picked drive at all, which would also
-  stop macOS checking (and so writing to) a FAT disk before ADI sees it. That needs
-  new native code.
-- On Windows only the picked volume (E:) is locked, though the whole device may be
-  read (`\\.\PhysicalDriveN`). A second partition on the same card (F:) stays
-  writable during the read. Mac and Linux cover the whole disk.
+- A Mac still checks, and may repair, a disk when it's put in, before you click Make
+  Image: ADI keeps the system off a disk only while it's working on it.
 - If the window has to end a worker that's gone quiet while closing
   (`gui.close_if_stuck`), the disk isn't put back: a Linux disk stays read-only and
   a Mac disk unmounted until it's taken out. Cancel and Stop do put it back.
@@ -253,7 +276,10 @@ report includes it; otherwise it's deleted with the work folder.
   type-checks as Mac, Windows and Linux. Code for one system needs a guard like
   `if not IS_LINUX: return` for the other systems' checks to pass.
 - CI (`.github/workflows/build.yml`) runs those, then builds the app on Linux,
-  Windows, Mac Intel and Mac Apple Silicon and runs each build's `--self-test`.
+  Windows, Mac Intel and Mac Apple Silicon and runs each build's `--self-test`. It also
+  opens the Linux app on a newer Fedora, and runs `tools/try_disk_images.py` on each
+  system: that makes disk images and checks that locking a disk, naming what has it open
+  and keeping it from mounting work for real, not only with the tests' stand-ins.
 - What needs real drives is in SMOKE_TEST.md.
 - Versions are pinned in `requirements*.txt`, compiled with uv from
   `requirements*.in`. CI checks they still match.

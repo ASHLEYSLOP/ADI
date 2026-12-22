@@ -27,8 +27,11 @@ from adi.common import (
     STOP_ON_INPUT,
     Cancelled,
     Status,
+    TimeLimit,
     data_sector,
     find_redumper,
+    how_long,
+    human_size,
     redumper_root,
     redumper_version,
     resource_root,
@@ -52,7 +55,8 @@ class Outcome:
         self.bad_bytes = bad_bytes  # unreadable bytes, for picking the best partial copy
         self.description = description
         self.missing = missing  # what this copy lacks, in words, when that's known
-        self.stopped = False  # the method was stopped partway (Stop, or the disk went away)
+        # The method was stopped partway: Stop, the disk went away, or the time limit.
+        self.stopped = False
         self.skipped = False  # not run: it couldn't have done better than an earlier copy
         # A copy of only a CD's data track, of a disc known to have more (audio tracks,
         # more tracks or sessions): every copy that has them outranks it.
@@ -81,8 +85,9 @@ class Method:
         raise NotImplementedError
 
     def stopped(self, job, out):
-        """What this method had read when it was stopped partway (by Stop, or the disk
-        going away), as an Outcome, or None if it had read nothing worth keeping.
+        """What this method had read when it was stopped partway (by Stop, the disk going
+        away or the time limit), as an Outcome, or None if it had read nothing worth
+        keeping.
 
         Its files stay where they are. This keeps anything that isn't a log, without
         knowing how much is missing; a method that can tell says so instead.
@@ -140,12 +145,15 @@ def run_tool(
     child_writes_log=False,
     quiet_limit=QUIET_LIMIT,
     stops_on_input=False,
+    limited=True,
 ):
     """Runs a command-line tool, keeping its output in `log_path`, and returns its exit code.
 
     `parse(text)` is called with each line (or progress update) as it arrives.
-    Stops the tool and raises Cancelled if the person closes the window. Stops it,
-    and says so at the end of the log, if it prints nothing for `quiet_limit` seconds.
+    Stops the tool and raises Cancelled if the person closes the window, or TimeLimit if
+    the job's time for retries is up (unless `limited` is False, for a tool that only works
+    on what's been read). Stops it, and says so at the end of the log, if it prints nothing
+    for `quiet_limit` seconds.
     `stops_on_input`: the tool is ADI's --gw role, which can be stopped on Windows by
     writing to it (see stop).
     """
@@ -227,11 +235,18 @@ def run_tool(
 
         threading.Thread(target=pump, daemon=True).start()
 
-    stuck = False
+    stuck = out_of_time = False
     while proc.poll() is None:
         if job.cancelled():
             stop(proc)
             raise Cancelled()
+        try:
+            if limited:
+                job.retries.check()
+        except TimeLimit:
+            out_of_time = True
+            stop(proc)
+            break
         if time.monotonic() - heard[0] > quiet_limit:
             stuck = True
             stop(proc)
@@ -240,8 +255,11 @@ def run_tool(
     if proc.stdin:
         proc.stdin.close()
     lines_done.wait(10)
+    if out_of_time:  # its log is whole now, with what it says when it's stopped
+        log.info("the time for retries is up, so %s was stopped", cmd[0])
+        raise TimeLimit()
     if stuck:
-        quiet = f"{quiet_limit // 60} minutes" if quiet_limit >= 120 else f"{quiet_limit} seconds"
+        quiet = how_long(quiet_limit)
         log.warning("%s printed nothing for %s, so it was stopped", cmd[0], quiet)
         with open(log_path, "a", encoding="utf-8") as f:  # where the receipt's note comes from
             f.write(
@@ -358,16 +376,20 @@ class Redumper(Method):
         drive = self._drive(job.target)
         drive_opt = [f"--drive={drive}"] if drive else []
         parse = self._parser(job)
+        out_of_time = False
 
         log = job.log_path("redumper-disc")
-        rc = run_tool(
-            job,
-            [exe, "disc", "--retries=20", *drive_opt, *image],
-            log,
-            parse,
-            cwd=out,
-            quiet_limit=self.quiet_limit,
-        )
+        try:
+            rc = run_tool(
+                job,
+                [exe, "disc", "--retries=20", *drive_opt, *image],
+                log,
+                parse,
+                cwd=out,
+                quiet_limit=self.quiet_limit,
+            )
+        except TimeLimit:  # it was going over the bad parts, so the rest has been read
+            rc, out_of_time = None, True
         if rc == 0 and self._has_image(out, base):
             return Outcome(Status.COMPLETE, description=self._describe(out, base))
         note = last_lines(log, 2, r"error|warning")
@@ -376,33 +398,41 @@ class Redumper(Method):
             # The dump finished with errors: go over the bad parts again, then split.
             job.progress(None, stubborn=True)
             refine_log = job.log_path("redumper-refine")
-            run_tool(
-                job,
-                [exe, "refine", "--retries=20", *drive_opt, *image],
-                refine_log,
-                parse,
-                cwd=out,
-                quiet_limit=self.quiet_limit,
-            )
-            rc = run_tool(job, [exe, "split", *image], job.log_path("redumper-split"), cwd=out)
-            if rc == 0 and self._has_image(out, base):
-                return Outcome(Status.COMPLETE, description=self._describe(out, base))
+            try:
+                if not out_of_time:
+                    job.retries.start()
+                    run_tool(
+                        job,
+                        [exe, "refine", "--retries=20", *drive_opt, *image],
+                        refine_log,
+                        parse,
+                        cwd=out,
+                        quiet_limit=self.quiet_limit,
+                    )
+            except TimeLimit:
+                out_of_time = True
+            if not out_of_time:  # or parts are still unread, and only a forced split works
+                rc = run_tool(
+                    job,
+                    [exe, "split", *image],
+                    job.log_path("redumper-split"),
+                    cwd=out,
+                    limited=False,
+                )
+                if rc == 0 and self._has_image(out, base):
+                    return Outcome(Status.COMPLETE, description=self._describe(out, base))
             run_tool(
                 job,
                 [exe, "split", "--force-split", *image],
                 job.log_path("redumper-force-split"),
                 cwd=out,
+                limited=False,
             )
             if self._has_image(out, base):
-                # refine re-reads the bad parts, so its count is the up-to-date one.
-                samples = self._error_samples(refine_log)
-                if samples is None:
-                    samples = self._error_samples(log)
-                # A CD audio sample is 4 bytes (16-bit stereo); with no count, say one sector.
-                bad = (samples or 0) * 4 or RAW_CD_SECTOR
                 return Outcome(
                     Status.PARTIAL,
-                    bad_bytes=bad,
+                    # With no count, say one sector.
+                    bad_bytes=self._unread(log, refine_log) or RAW_CD_SECTOR,
                     note=note,
                     description=self._describe(out, base)
                     + "; some sectors had read errors (split with --force-split)",
@@ -421,15 +451,31 @@ class Redumper(Method):
                 return target.id
         return target.id  # "disk4" on macOS, "E:" on Windows
 
-    # redumper reports read errors in two places, and these read each. Neither format has
-    # been checked against a log from a real damaged disc yet (see SMOKE_TEST.md):
-    # - its progress line, e.g. "[ 45%] LBA: 1234/330000, errors: { SCSI: 0, C2: 12 }"
+    # redumper reports read errors in two places, and these read each, going by the source
+    # of the version ADI bundles (cd/cd_dump.ixx and dvd/dvd_dump.ixx in b778). Neither
+    # has been checked against a log from a real damaged disc yet (see SMOKE_TEST.md):
+    # - its progress line, e.g. "[ 45%] LBA: 1234/330000, errors: { SCSIs: 0, C2s: 12 }"
     PROGRESS_ERRORS = re.compile(r"(?:SCSIs?|C2s?|EDC): (\d+)")
-    # - the summary when it finishes, e.g. "  C2: 4816 samples", one line per kind
-    SUMMARY_ERRORS = re.compile(r"^\s*(?:SCSI|C2): (\d+) samples", re.M)
+    # Before each step it prints "*** REFINE (time check: 812s)", say; that's the step that
+    # goes over the bad parts again.
+    STEP = re.compile(r"\*\*\* (\w+)")
+    # - a summary after each pass: "media errors:" after the first, what didn't read, and
+    #   "correction statistics:" after going over the bad parts, how much of that was got
+    #   back. Then a line per kind: "  C2: 4816 samples" for a CD, "  SCSI: 3" (sectors)
+    #   for a DVD.
+    SUMMARY = re.compile(
+        r"^(?P<what>media errors|correction statistics):"
+        r"|^[ \t]*(?:SCSI|C2|EDC): (?P<count>\d+)(?P<samples> samples)?[ \t]*\r?$",
+        re.M,
+    )
 
     def _parser(self, job):
         def parse(line):
+            step = self.STEP.match(line)
+            if step and step[1] == "REFINE":
+                job.retries.start()
+            elif step:
+                job.retries.stop()
             m = re.search(r"\[\s*(\d+)%\]", line)
             errors = sum(int(x) for x in self.PROGRESS_ERRORS.findall(line))
             if m:
@@ -451,14 +497,24 @@ class Redumper(Method):
         )
 
     @classmethod
-    def _error_samples(cls, log):
-        """The unreadable samples in a redumper log's last summary, or None if it has none."""
-        try:
-            with open(log, encoding="utf-8", errors="replace") as f:
-                counts = cls.SUMMARY_ERRORS.findall(f.read())
-        except OSError:
-            return None
-        return sum(int(x) for x in counts[-2:]) if counts else None  # the last SCSI and C2
+    def _unread(cls, *logs):
+        """How many bytes redumper couldn't read, from its logs in order: what didn't read
+        the first time, less what each later pass got back. 0 if they don't say."""
+        unread, sign = 0, 0
+        for path in logs:
+            try:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except OSError:
+                continue
+            for m in cls.SUMMARY.finditer(text):
+                if m["what"]:
+                    sign = 1 if m["what"] == "media errors" else -1
+                    unread = 0 if sign == 1 else unread
+                else:  # a CD's sample is 4 bytes (16-bit stereo)
+                    each = 4 if m["samples"] else data_sector("optical")
+                    unread += sign * int(m["count"]) * each
+        return max(0, unread)
 
     @staticmethod
     def _describe(out, base):
@@ -488,6 +544,7 @@ class RescueCopy(Method):
         self.id = "rescue" if variant == "primary" else "rescue-alt"
         self.title = "ADI's copier" if variant == "primary" else "ADI's copier (second device path)"
         self.copied = RescueResult()  # what's been read, kept up to date while copying
+        self.outside = 0  # bytes of the disk that aren't in what's being read (_judge)
         self.path = self.image = self.kind = ""
 
     def available(self, target):
@@ -499,7 +556,13 @@ class RescueCopy(Method):
     def run(self, job, out):
         self.path = rawdev.device_path(job.target, self.variant)
         optical = job.target.kind == "optical"
+
+        def check():
+            job.check_cancel()
+            job.retries.check()
+
         dev = rawdev.open_device(self.path, job.target.kind)
+        self.outside = 0 if optical else max(0, dev.disk_size - dev.size)
         # A drive that hands out whole raw CD sectors gives a BIN, not an ISO.
         if not optical:
             ext, self.kind = ".img", "raw sector image"
@@ -513,9 +576,10 @@ class RescueCopy(Method):
                 dev,
                 self.image,
                 on_progress=lambda f, s: job.progress(f, stubborn=s),
-                check_cancel=job.check_cancel,
+                check_cancel=check,
                 retries=2 if optical else 3,
                 result=self.copied,
+                on_retry=job.retries.start,
             )
         finally:
             dev.close()
@@ -525,13 +589,39 @@ class RescueCopy(Method):
             return Outcome(Status.FAILED, note=f"no sector of {self.path} could be read")
         if result.bad:
             self._write_map(job, out)
-            return Outcome(
-                Status.PARTIAL,
-                bad_bytes=result.bad_bytes,
-                description=self._description(),
-                note=f"{len(result.bad):,} unreadable sectors, filled with zeros",
+            return self._judge(
+                Outcome(
+                    Status.PARTIAL,
+                    bad_bytes=result.bad_bytes,
+                    description=self._description(),
+                    note=f"{len(result.bad):,} unreadable sectors, filled with zeros",
+                )
             )
-        return Outcome(Status.COMPLETE, description=self._description())
+        return self._judge(Outcome(Status.COMPLETE, description=self._description()))
+
+    def _judge(self, outcome):
+        """A copy of one partition isn't a copy of the disk. On Windows ADI may read a
+        drive letter (E:), which is only the disk's partition if it has a partition
+        table. Then the copy is incomplete, however well it read, and says so."""
+        if not self.outside:
+            return outcome
+        letter = self.path.rsplit("\\", 1)[-1]
+        only = (
+            f"This is only the disk's {letter} partition. The rest of the disk "
+            f"(about {human_size(self.outside)}, with its partition table) isn't in it."
+        )
+        if outcome.missing:  # stopped partway
+            outcome.missing = f"{only} {outcome.missing}"
+        elif outcome.status == Status.PARTIAL:
+            outcome.missing = (
+                f"{only} About {human_size(outcome.bad_bytes)} of the partition couldn't be "
+                "read either; those parts are filled with zeros."
+            )
+        else:
+            outcome.missing = only
+        outcome.status = Status.PARTIAL
+        outcome.bad_bytes += self.outside
+        return outcome
 
     def stopped(self, job, out):
         result = self.copied
@@ -555,11 +645,13 @@ class RescueCopy(Method):
                 f"{len(result.bad):,} sectors couldn't be read (it was stopped while trying "
                 "them again). They're filled with zeros."
             )
-        return Outcome(
-            Status.PARTIAL,
-            bad_bytes=result.bad_bytes,
-            description=self._description(),
-            missing=missing,
+        return self._judge(
+            Outcome(
+                Status.PARTIAL,
+                bad_bytes=result.bad_bytes,
+                description=self._description(),
+                missing=missing,
+            )
         )
 
     def _description(self):
@@ -669,20 +761,31 @@ class Ddrescue(Method):
         optical = job.target.kind == "optical"
         image = os.path.join(out, job.base + (".iso" if optical else ".img"))
         mapfile = os.path.join(out, job.base + " ddrescue map.txt")
-        rc = run_tool(
-            job,
-            [
-                "ddrescue",
-                "-r3",
-                "-b",
-                str(data_sector(job.target.kind)),
-                job.target.id,
-                image,
-                mapfile,
-            ],
-            job.log_path("ddrescue"),
-            percent_parser(job, r"pct rescued:\s*([\d.]+)%"),
-        )
+        percent = percent_parser(job, r"pct rescued:\s*([\d.]+)%")
+
+        def parse(line):
+            # Trimming and scraping come first: they try each sector near a bad one once.
+            if re.match(r"\s*Retrying", line):
+                job.retries.start()
+            percent(line)
+
+        try:
+            rc = run_tool(
+                job,
+                [
+                    "ddrescue",
+                    "-r3",
+                    "-b",
+                    str(data_sector(job.target.kind)),
+                    job.target.id,
+                    image,
+                    mapfile,
+                ],
+                job.log_path("ddrescue"),
+                parse,
+            )
+        except TimeLimit:  # it saves its map when it's stopped, so what's missing is known
+            rc = None
         bad = _ddrescue_bad_bytes(mapfile)
         if rc == 0 and os.path.exists(image) and bad == 0:
             return Outcome(Status.COMPLETE, description="raw sector image made with GNU ddrescue")

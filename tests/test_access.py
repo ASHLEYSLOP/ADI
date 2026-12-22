@@ -10,6 +10,7 @@ import os
 import plistlib
 import sys
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -508,11 +509,105 @@ def test_a_disk_that_wasnt_mounted_isnt_mounted_afterwards(monkeypatch):
     assert ["diskutil", "mountDisk", "disk7"] not in mac.ran
 
 
+def test_a_disk_being_repaired_when_adi_began_is_mounted_again_afterwards(monkeypatch):
+    # A card taken out without ejecting and put back isn't mounted until it's repaired.
+    mac = Mac(monkeypatch, [(0, UNMOUNTED)], repairing=[True] * 3, mounted=False)
+    got, _ = take(Asker(), MacDisk(FLOPPY))
+    got.finish(ejected=False)
+    assert ["diskutil", "mountDisk", "disk7"] in mac.ran
+
+
+def test_a_disk_mounted_since_adi_first_looked_is_mounted_again_afterwards(monkeypatch):
+    # The repair ended just as ADI began, before it could see there was one.
+    mac = Mac(monkeypatch, [(0, UNMOUNTED)], mounted=False)
+
+    def repaired(names):
+        mac.mounted = True
+        return False
+
+    monkeypatch.setattr(access, "mac_repairing", repaired)
+    got, _ = take(Asker(), MacDisk(FLOPPY))
+    got.finish(ejected=False)
+    assert ["diskutil", "mountDisk", "disk7"] in mac.ran
+
+
+class Block:
+    """Stands in for macapi.MountBlock, noting what happens in what order."""
+
+    def __init__(self, happened, works=True):
+        self.happened, self.works = happened, works
+
+    def __call__(self, name):
+        self.happened.append(f"made for {name}")
+        return self
+
+    def start(self):
+        self.happened.append("on")
+        return self.works
+
+    def stop(self):
+        self.happened.append("off")
+
+
+def block_mounts(monkeypatch, mac, works=True):
+    """Makes `mac` note its diskutil commands among what the block does."""
+    happened: list[str] = []
+    monkeypatch.setattr(access, "MountBlock", Block(happened, works))
+    real = access.run_quiet
+
+    def run_quiet(cmd, timeout=60):
+        if cmd[0] == "diskutil" and cmd[1] in ("unmountDisk", "mountDisk"):
+            happened.append(cmd[1])
+        return real(cmd, timeout)
+
+    monkeypatch.setattr(access, "run_quiet", run_quiet)
+    return happened
+
+
+def test_macos_is_kept_from_mounting_the_disk_until_adi_is_done(monkeypatch):
+    happened = block_mounts(monkeypatch, Mac(monkeypatch, [(0, UNMOUNTED)]))
+    got, _ = take(Asker(), MacDisk(FLOPPY))
+    got.finish(ejected=False)
+    # On before the disk is let go of, and off before it's mounted again.
+    assert happened == ["made for disk7", "on", "unmountDisk", "off", "mountDisk"]
+    assert got.words == "let go normally"
+
+
+def test_if_mounting_cant_be_blocked_the_disk_is_read_and_the_receipt_says_so(monkeypatch):
+    block_mounts(monkeypatch, Mac(monkeypatch, [(0, UNMOUNTED)]), works=False)
+    got, _ = take(Asker(), MacDisk(FLOPPY))
+    assert got.words == (
+        "let go normally; ADI couldn't keep the computer from opening it again during the read"
+    )
+
+
+def test_a_disk_can_be_mounted_again_after_cancel(monkeypatch):
+    happened = block_mounts(monkeypatch, Mac(monkeypatch, [(1, TERMINAL)]))
+    with pytest.raises(Cancelled):
+        take(Asker(["cancel"]), MacDisk(FLOPPY))
+    assert "on" in happened and "off" in happened
+
+
+def test_a_write_protected_disk_isnt_kept_from_mounting(monkeypatch):
+    happened = block_mounts(monkeypatch, Mac(monkeypatch, [], writable=False))
+    got, _ = take(Asker(), MacDisk(FLOPPY))
+    got.finish(ejected=False)
+    assert "on" not in happened and "couldn't keep" not in got.words
+
+
 def test_a_disc_is_taken_at_once(monkeypatch):
     mac = Mac(monkeypatch, [(1, SPOTLIGHT)])
     got = access.take_mac_disc(Target(kind="optical", id="disk7", name="CD"))
     assert got.words == "taken from Spotlight (a disc can't be changed)"
     assert len(mac.unmounts()) == 2
+
+
+def test_if_mounting_a_disc_cant_be_blocked_the_receipt_says_so_too(monkeypatch):
+    block_mounts(monkeypatch, Mac(monkeypatch, [(0, UNMOUNTED)]), works=False)
+    got = access.take_mac_disc(Target(kind="optical", id="disk7", name="CD"))
+    assert got.words == (
+        "let go normally; ADI couldn't keep the computer from opening it again during the read"
+    )
 
 
 # ---------------------------------------------------------------- asking the window
@@ -570,6 +665,7 @@ class Lock:
     def __init__(self, errors, opened=True):
         self.errors, self.tries, self.released = list(errors), 0, False
         self.opened = opened  # False: the volume couldn't even be opened to lock it
+        self.path = "\\\\.\\E:"
 
     def try_lock(self):
         self.tries += 1
@@ -579,13 +675,18 @@ class Lock:
         self.released = True
 
 
-def take_win(errors, target=CARD, opened=True):
+def take_win(errors, target=CARD, opened=True, users=(), choices=()):
     lock = Lock(errors, opened)
-    disk = access.WinDisk(target, lock)
+    disk = access.WinDisk(target, access.DiskLock([lock]), lambda paths: users)
     disk.read_only = lambda: False  # type: ignore[method-assign]
-    job = Asker()
+    job = Asker(choices)
     got, clock = take(job, disk, target)
     return got, clock, lock, job
+
+
+def user(program, name="", writing=False, pid=4321):
+    """What winapi.volume_users says about a process."""
+    return SimpleNamespace(pid=pid, program=program, name=name, writing=writing)
 
 
 def test_a_policy_against_writing_to_removable_disks_isnt_waited_out():
@@ -629,11 +730,82 @@ def test_a_drive_that_never_gets_ready_isnt_called_in_use():
     )
 
 
-def test_windows_never_asks_and_reads_anyway_if_the_lock_never_comes():
+def test_windows_reads_anyway_without_asking_if_it_cant_say_what_has_the_disk():
     got, clock, lock, job = take_win([5])
     assert got.words.startswith("Windows kept it in use, so it was read while mounted")
     assert job.asked == [] and clock.now == pytest.approx(30)
     assert job.statuses() == ["Waiting for Windows to let go of the disk…"]
+
+
+NOTEPAD = user(r"C:\Windows\System32\notepad.exe", "Notepad")
+EXPLORER = r"C:\Windows\explorer.exe"
+
+
+def test_windows_asks_about_an_app_by_name():
+    got, clock, _, job = take_win([5], users=[NOTEPAD], choices=["anyway"])
+    assert job.asked == [("Notepad", "")] and clock.now == pytest.approx(30)
+    assert got.words == (
+        "Notepad kept it in use, so it was read while mounted, when you chose Image "
+        "anyway; something may have changed it during the read"
+    )
+
+
+def test_windows_locks_the_disk_if_the_app_lets_go_while_asked():
+    # 301 tries in a card's 30 s, then the one while the question's open.
+    got, _, _, job = take_win([5] * 301 + [0], users=[NOTEPAD], choices=["wait"])
+    assert job.asked == [("Notepad", "")] and got.words.startswith("locked")
+
+
+def test_windows_own_helpers_arent_asked_about():
+    defender = user(r"C:\ProgramData\Microsoft\Windows Defender\MsMpEng.exe", pid=99)
+    got, _, _, job = take_win([5], users=[user(EXPLORER, "Windows Explorer"), defender])
+    assert job.asked == [] and got.words == (
+        "File Explorer and Microsoft Defender kept it in use, so it was read while "
+        "mounted; something may have changed it during the read"
+    )
+
+
+@pytest.mark.parametrize(
+    "program, name",
+    [
+        ("AvastSvc.exe", "Avast"),
+        ("AVGSvc.exe", "AVG"),
+        ("avp.exe", "Kaspersky"),
+        ("bdservicehost.exe", "Bitdefender"),
+        ("coreServiceShell.exe", "Trend Micro"),
+        ("ekrn.exe", "ESET"),
+        ("MBAMService.exe", "Malwarebytes"),
+        ("mcshield.exe", "McAfee"),
+        ("NortonSvc.exe", "Norton"),
+        ("SophosFileScanner.exe", "Sophos"),
+    ],
+)
+def test_a_virus_scanner_isnt_asked_about(program, name):
+    scanner = user(rf"C:\Program Files\{name}\{program}", f"{name} Service")
+    got, _, _, job = take_win([5], users=[scanner])
+    assert job.asked == [] and got.words.startswith(f"{name} kept it in use")
+
+
+def test_windows_doesnt_look_for_an_app_when_the_disk_isnt_in_use():
+    for error in (21, 87):
+        assert take_win([error], users=[NOTEPAD])[3].asked == []
+
+
+@pytest.mark.parametrize(
+    "holder, judged",
+    [
+        (Holder(9, EXPLORER, writing=True), Judged("app", "File Explorer")),  # copying files
+        (Holder(9, r"C:\WINDOWS\Explorer.EXE"), Judged("helper", "File Explorer")),
+        (
+            Holder(9, r"C:\Windows\System32\cmd.exe", name="Windows Command Processor"),
+            Judged("app", "Command Prompt", "a window's current folder is on it"),
+        ),
+        (Holder(9, r"D:\Tools\Imager.exe"), Judged("app", "Imager")),  # doesn't say its name
+        (Holder(4, ""), Judged("nobody")),  # Windows itself
+    ],
+)
+def test_what_holds_a_windows_disk(holder, judged):
+    assert judge(holder) == judged
 
 
 def test_a_drive_that_isnt_ready_is_logged_once_not_every_try(caplog):
@@ -647,6 +819,31 @@ def test_a_drive_thats_gone_isnt_called_adis_mistake(caplog):
     got, _, _, _ = take_win([2])
     assert got.words == "couldn't be locked (Windows error 2), so it was read while mounted"
     assert "mistake" not in caplog.text
+
+
+def take_partitions(*errors):
+    """A card with several partitions, each with its own lock's answers."""
+    locks = [Lock(e) for e in errors]
+    disk = access.WinDisk(CARD, access.DiskLock(locks))
+    disk.read_only = lambda: False  # type: ignore[method-assign]
+    got, clock = take(Asker(), disk, CARD)
+    return got, clock, locks
+
+
+def test_every_partition_on_a_windows_disk_is_locked():
+    # The whole device is read, so a second partition mustn't be writable meanwhile.
+    got, clock, (first, second) = take_partitions([0], [5, 5, 0])
+    assert got.words == "locked, so nothing else could use it while it was read"
+    assert first.tries == 1 and second.tries == 3 and clock.now == pytest.approx(0.2)
+    got.finish(ejected=False)
+    assert first.released and second.released
+
+
+def test_a_partition_that_wont_lock_isnt_called_locked():
+    got, _, (first, second) = take_partitions([0], [5])
+    assert got.words.startswith("Windows kept it in use, so it was read while mounted")
+    got.finish(ejected=False)
+    assert first.released and second.released
 
 
 def test_a_lock_asked_for_wrongly_isnt_busy():
@@ -844,6 +1041,67 @@ def test_a_write_protected_linux_disk_that_never_mounted_isnt_called_mounted(tmp
     assert got.words == "read as it was, not mounted (the disk can't be written)"
 
 
+class Hold:
+    """Stands in for access.hold_disk: each time, an error number, or 0 to hold it. While
+    it's held, `file` is open."""
+
+    def __init__(self, *errors, meanwhile=None):
+        self.errors, self.meanwhile = list(errors), meanwhile
+        self.file = -1
+
+    def __call__(self, dev):
+        error = self.errors.pop(0)
+        if error:
+            if self.meanwhile:
+                self.meanwhile()
+            raise OSError(error, os.strerror(error))
+        self.file = os.open(os.devnull, os.O_RDONLY)
+        return self.file
+
+    def holding(self):
+        try:
+            os.fstat(self.file)
+        except OSError:
+            return False
+        return True
+
+
+def test_a_linux_disk_is_held_until_adi_is_done(tmp_path, monkeypatch):
+    hold = Hold(0)
+    monkeypatch.setattr(access, "hold_disk", hold)
+    got, _ = take(Asker(), Linux(tmp_path, monkeypatch, {}).disk(), LINUX_FLOPPY)
+    assert got.words == "let go normally" and hold.holding()
+    got.finish(ejected=False)
+    assert not hold.holding()
+
+
+def test_a_linux_disk_mounted_again_before_its_held_is_let_go_of_again(tmp_path, monkeypatch):
+    linux = Linux(tmp_path, monkeypatch, {})
+    hold = Hold(errno.EBUSY, 0, meanwhile=lambda: linux.mountinfo.write_text(MOUNTINFO))
+    monkeypatch.setattr(access, "hold_disk", hold)
+    got, clock = take(Asker(), linux.disk(), LINUX_FLOPPY)
+    assert got.words == "let go normally" and clock.now == 1 and hold.holding()
+    assert linux.unmounted == [DISK + "/inner", DISK] * 2
+    got.finish(ejected=False)
+
+
+def test_a_linux_disk_that_cant_be_held_is_read_and_the_receipt_says_so(tmp_path, monkeypatch):
+    monkeypatch.setattr(access, "hold_disk", Hold(errno.EACCES))
+    got, _ = take(Asker(), Linux(tmp_path, monkeypatch, {}).disk(), LINUX_FLOPPY)
+    assert got.words == (
+        "let go normally; ADI couldn't keep the computer from opening it again during the read"
+    )
+
+
+def test_a_linux_disc_isnt_held(tmp_path, monkeypatch):
+    # cdrdao asks for the drive to itself, so holding it would stop it reading.
+    monkeypatch.setattr(access, "hold_disk", Hold())  # would fail if it were called
+    linux = Linux(tmp_path, monkeypatch, {})
+    disc = Target(kind="optical", id="/dev/sdb", name="CD")
+    disk = access.LinuxDisk(disc, str(linux.proc), str(linux.sys), linux.unmount)
+    assert access.take_linux_disc(disc, disk).words == "let go normally"
+
+
 @pytest.mark.parametrize(
     "error, words",
     [(0, "let go normally"), (errno.EBUSY, "read while mounted (a disc can't be changed)")],
@@ -926,6 +1184,15 @@ def test_inside_a_folder():
     assert access.inside("/Volumes/ADITEST/ADI.app/Contents/MacOS/ADI", ["/Volumes/ADITEST"])
     assert not access.inside("/Volumes/ADITESTER/ADI", ["/Volumes/ADITEST"])
     assert access.inside("/anything", ["/"])
+
+
+def test_adi_running_from_a_windows_disks_other_partition_is_on_the_disk(monkeypatch):
+    # E: was picked, and ADI is on F:, on the same card.
+    for system in ("IS_MAC", "IS_LINUX", "IS_WIN"):
+        monkeypatch.setattr(access, system, system == "IS_WIN")
+    here = os.path.dirname(os.path.realpath(sys.executable))
+    monkeypatch.setattr(access, "other_places", lambda target: [here], raising=False)
+    assert access.runs_from(Target(kind="removable", id="E:", name="Memory card"))
 
 
 def test_adi_wont_image_the_disk_its_running_from(monkeypatch):

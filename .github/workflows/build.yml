@@ -16,10 +16,16 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
+          # Keeps what pip downloads and builds (Greaseweazle's is built from GitHub) for
+          # next time. A release is always made from scratch.
+          cache: ${{ !startsWith(github.ref, 'refs/tags/') && 'pip' || '' }}  # zizmor: ignore[cache-poisoning]
+          cache-dependency-path: requirements*.txt
 
       - name: Install developer tools
         run: python -m pip install -r requirements-dev.txt
@@ -29,6 +35,11 @@ jobs:
           python -m uv pip compile -q requirements.in --universal --python-version 3.12 -o requirements.txt
           python -m uv pip compile -q requirements-dev.in --universal --python-version 3.12 -o requirements-dev.txt
           git diff --exit-code requirements.txt requirements-dev.txt
+
+      - name: Workflow security
+        run: zizmor .github/workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
 
       - name: Formatting
         run: python -m ruff format --check .
@@ -56,10 +67,16 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
+          # Keeps what pip downloads and builds (Greaseweazle's is built from GitHub) for
+          # next time. A release is always made from scratch.
+          cache: ${{ !startsWith(github.ref, 'refs/tags/') && 'pip' || '' }}  # zizmor: ignore[cache-poisoning]
+          cache-dependency-path: requirements*.txt
 
       - name: Install Tk (Linux)
         if: runner.os == 'Linux'
@@ -72,8 +89,10 @@ jobs:
         run: python -m pytest -q
 
       - name: Fetch redumper
+        env:
+          TOOLS: ${{ matrix.tools }}
         run: |
-          python packaging/fetch_tools.py ${{ matrix.tools }}
+          python packaging/fetch_tools.py "$TOOLS"
           python -c "import subprocess; from adi.common import find_redumper; subprocess.run([find_redumper(), '--version'], check=True)"
 
       - name: Build
@@ -83,21 +102,23 @@ jobs:
         run: |
           case "$RUNNER_OS" in
             macOS)   APP="dist/Ashley's Disk Imager.app/Contents/MacOS/Ashley's Disk Imager" ;;
-            Windows) APP="dist/Ashley's Disk Imager.exe" ;;
-            Linux)   APP="dist/ashleys-disk-imager" ;;
+            Windows) APP="dist/Ashley's Disk Imager/Ashley's Disk Imager.exe" ;;
+            Linux)   APP="dist/ashleys-disk-imager/ashleys-disk-imager" ;;
           esac
           "$APP" --self-test selftest.txt || STATUS=$?
           cat selftest.txt
           exit ${STATUS:-0}
 
       - name: Package
+        env:
+          LABEL: ${{ matrix.label }}
         run: |
           VERSION=$(python -c "import adi; print(adi.__version__)")
-          OUT="Ashleys-Disk-Imager-$VERSION-${{ matrix.label }}"
+          OUT="Ashleys-Disk-Imager-$VERSION-$LABEL"
           mkdir -p out
           case "$RUNNER_OS" in
             macOS)   ditto -c -k --keepParent "dist/Ashley's Disk Imager.app" "out/$OUT.zip" ;;
-            Windows) cp "dist/Ashley's Disk Imager.exe" "out/$OUT.exe" ;;
+            Windows) (cd dist && 7z a -tzip "../out/$OUT.zip" "Ashley's Disk Imager") ;;
             Linux)   tar czf "out/$OUT.tar.gz" -C dist ashleys-disk-imager ;;
           esac
           ls -la out
@@ -108,9 +129,64 @@ jobs:
           path: out/*
           if-no-files-found: error
 
+  disk-images:
+    # The unit tests stand in for the system. This has each one lock, hold and mount disk
+    # images for real, as an administrator, as the worker is.
+    name: Disk images on ${{ matrix.os }}
+    needs: checks
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Try them (Windows)
+        if: runner.os == 'Windows'
+        run: python tools/try_disk_images.py
+      - name: Try them (Mac and Linux)
+        if: runner.os != 'Windows'
+        run: sudo "$(which python)" tools/try_disk_images.py
+
+  newer-linux:
+    # The Linux app is built on an old Ubuntu, so that it runs on anything newer. This
+    # checks that it does, on a system that isn't Ubuntu and has none of the build's parts.
+    name: Linux app on Fedora 45
+    needs: build
+    runs-on: ubuntu-latest
+    container: fedora@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c  # 45
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: Linux
+      # The container has no fonts, and Tk can't open a window without one. This is the font
+      # a Fedora desktop comes with.
+      - name: Install a screen to show the window on, and a font
+        run: >-
+          dnf install -y --setopt=install_weak_deps=False tar gzip util-linux
+          xorg-x11-server-Xvfb xorg-x11-xauth fontconfig google-noto-sans-vf-fonts
+      - name: Self-test
+        run: |
+          tar xzf ./*.tar.gz
+          ./ashleys-disk-imager/ashleys-disk-imager --self-test selftest.txt || STATUS=$?
+          cat selftest.txt
+          exit ${STATUS:-0}
+      - name: Open the window for 10 seconds
+        run: |
+          STATUS=0
+          timeout 10 xvfb-run --auto-servernum ./ashleys-disk-imager/ashleys-disk-imager || STATUS=$?
+          cat ~/.local/state/adi/ADI.log || true  # says why, if it didn't open
+          test "$STATUS" = 124  # still open when the time was up
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, newer-linux, disk-images]
     runs-on: ubuntu-latest
     permissions:
       contents: write

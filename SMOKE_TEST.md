@@ -16,6 +16,24 @@ log, and open an issue saying which drive, disk and computer it was.
   `ADI_DEV_FAIL` set to its name, e.g. `ADI_DEV_FAIL=redumper`. Names: `redumper`,
   `rescue` (ADI's copier), `hdiutil`, `cdrdao`, `ddrescue`, `dd`.
 
+## What has never run on real hardware
+
+These were built and tested with stand-ins and disk images only, so start with them:
+
+- **Keeping the computer off the disk while ADI works** (Mac, Linux). GitHub's machines try
+  it on disk images. Never on a real drive, a CD, or a disk put in by hand.
+- **Naming the app that has a disk open, and locking every partition** (Windows). GitHub's
+  machines try both on a disk image with two partitions. Never on a card, a Zip disk or a
+  floppy, nor on anyone's own Windows with its usual programs running.
+- **Calling a copy of one partition incomplete** (Windows). The sizes were checked on that
+  disk image; the whole path, in the app, never.
+- **The time limit on damaged disks.** Never with a damaged disk, and never with redumper,
+  cdrdao or ddrescue: only with stand-ins for them.
+- **What redumper couldn't read, in the receipt.** Worked out from redumper's source code,
+  never from a real damaged disc.
+- **The Windows and Linux apps as a folder.** They start and pass their self-test on GitHub's
+  machines. Never used there to read a disk, nor started by hand.
+
 ## Limits that are guesses
 
 A tool that prints nothing for this long counts as stuck and is stopped. A drive
@@ -30,6 +48,15 @@ waiting on a drive that has hung.
 | Greaseweazle | 2 minutes | `GreaseweazleRead.quiet_limit`, adi/methods.py |
 | The window, after Stop | 60 seconds | `QUIET_WHILE_STOPPING`, adi/gui.py |
 
+ADI also spends at most 2 hours on the parts of a disk that won't read (`RETRY_LIMIT`,
+adi/rescue.py). To try that without the wait, start ADI from a terminal with
+`ADI_DEV_RETRY_LIMIT` set to a number of seconds, e.g. `ADI_DEV_RETRY_LIMIT=60`.
+
+- [ ] Read a badly scratched CD with the limit at 60. redumper should stop soon after
+      its first pass, the folder should have an image (INCOMPLETE), and the receipt a
+      "Time limit:" line. Do it on Windows too: redumper is ended outright there. Then
+      read it with the usual limit, and write down how long it took and how much more
+      it got back.
 - [ ] Read a badly scratched CD. Write down the longest time the percentage stood
       still, and the drive.
 - [ ] Read a damaged floppy with the copier (a USB floppy drive) and the same disk
@@ -78,9 +105,11 @@ Use a game CD that also has CD audio tracks.
 ## redumper's error lines
 
 ADI reads redumper's progress line, like
-`[ 45%] LBA: 1234/330000, errors: { SCSI: 0, C2: 12 }`, and its summary, with lines
-like `  C2: 4816 samples`. Neither format has been checked against a real damaged
-disc. If they're different, "Some parts are hard to read" won't show, and the
+`[ 45%] LBA: 1234/330000, errors: { SCSIs: 0, C2s: 12 }`, and its summaries:
+`media errors:` after the first pass and `correction statistics:` (how much it got
+back) after each later one, with lines like `  C2: 4816 samples`. The formats come from
+redumper's source, and haven't been checked against a real damaged disc. If they're
+different, "Some parts are hard to read" won't show, and the
 receipt's count of bad sectors will be wrong.
 
 - [ ] Read a damaged CD. ADI keeps what redumper prints only in a problem report, so
@@ -161,8 +190,8 @@ cylinders 0-39 of a 40-track disk in an 80-track (1.2 MB) drive.
 Before reading, ADI asks the system to let go of the disk (adi/access.py). It waits
 quietly (cards 30 s, floppies 60 s, Zip disks 90 s), then takes the disk from the
 system's own helpers without asking, and asks only about a real app: "Image anyway",
-"Try again" or "Cancel". Windows never asks: it locks the disk if it can, and
-otherwise reads it as it is. The receipt's "Disk access:" line says what happened.
+"Try again" or "Cancel". On Windows it locks the disk rather than unmounting it, and
+"Image anyway" reads it as it is. The receipt's "Disk access:" line says what happened.
 
 None of this has been tried on real drives. Try it on as many of these as you can:
 macOS 14, 15, 26 and 27; Windows 10 22H2 and Windows 11 24H2 and 25H2; Ubuntu 24.04
@@ -188,19 +217,20 @@ single question.**
       folder is on it)." Check Try again works after you `cd` away, and that the
       question goes away by itself within about 2 s if you `cd` away without
       clicking.
-- [ ] **A file open in an app** (TextEdit, Notepad, gedit): ADI should name the app
-      (Mac, Linux). Image anyway should work, and the receipt should say "when you
-      chose Image anyway".
+- [ ] **A file open in an app** (TextEdit, gedit; on Windows, Word or a music player:
+      Notepad doesn't keep its file open): ADI should name the app. Image anyway should
+      work, and the receipt should say "when you chose Image anyway".
 - [ ] **What the system's helpers hold** (Mac): put in a card or Zip with lots of
       files, wait a minute, then run `sudo lsof -F pcan +f -- /Volumes/<its name>`
       and keep the output. ADI takes over the helpers in it (Spotlight's
       `mds_stores` writing its index, say) without asking; note any it doesn't know.
 - [ ] **Something writing to the disk** (a big copy onto it): ADI must ask, never take
-      it silently. On Linux, Image anyway should read it as it is and say "kept it in
-      use".
+      it silently. On Linux and Windows, Image anyway should read it as it is and say
+      "kept it in use".
 - [ ] **Photo imports and backups**: Photos, Image Capture or Lightroom importing a
       camera card; OneDrive or Dropbox camera upload; an antivirus; a backup app. Write
-      down what ADI says each one is.
+      down what ADI says each one is. ADI shouldn't ask about a virus scanner: on Windows
+      it knows the common ones by name (`HELPERS`, adi/access.py), so note any it doesn't.
 - [ ] **A slow app** (Mac): an app that takes a while to agree to an unmount. ADI
       should wait, not ask.
 - [ ] **A disk macOS is checking** (Mac): take a FAT floppy or card out without
@@ -209,6 +239,14 @@ single question.**
       sees an `fsck` process for the disk; from macOS 26 FSKit does the check, and
       ADI asks Disk Arbitration. A small card's check can take under a second, so
       the line may only flash.)
+- [ ] **Kept from mounting** (Mac, Linux): while ADI reads a card or Zip disk, try to mount
+      it (Disk Utility, or your file browser). It should refuse, other disks should still
+      mount, and this one should mount again once ADI is done. On a Mac, note any message
+      macOS puts up. Then end ADI's worker partway through (Activity Monitor or `kill -9`)
+      and check the disk mounts again.
+- [ ] **A FAT disk that needs repair** (Mac): take a floppy or card out without ejecting it,
+      put it back, and click Make Image at once. Its SHA-256 should match an image made with
+      the disk write-protected, if macOS hadn't started its check yet.
 - [ ] **Not busy at all**: a disk that's already unmounted, a partitioned Zip or card,
       and a disk with an odd format (Amiga, Atari, unformatted) that never mounts.
       None should be called busy.
@@ -226,6 +264,9 @@ single question.**
       Explorer holds on in 24H2 and 25H2, and that the receipt says "locked…". With
       `ADI_DEV_FAIL=rescue` set, the drive-letter copy must still read: it reads
       through the lock.
+- [ ] **Windows, a card with two partitions**: while ADI reads it, neither drive letter
+      should open. With `ADI_DEV_FAIL=rescue` set, the drive-letter copy should be
+      INCOMPLETE and say it's only the disk's one partition.
 - [ ] **CDs**: on a Mac, an audio CD while Music opens it: redumper should still
       read it, and the receipt should say "taken… (a disc can't be changed)". On
       Linux, check redumper and cdrdao read a disc that stayed mounted. On Windows, a
@@ -235,7 +276,8 @@ single question.**
 - [ ] **Unplug the drive** while ADI is waiting, and while the question is open. ADI
       should end cleanly, with no hang.
 - [ ] **ADI on the disk**: copy ADI onto a card, run it from there, and pick that
-      card. ADI should say it's running from that disk.
+      card. ADI should say it's running from that disk. On Windows, do it with ADI on the
+      card's other partition too.
 
 ## Picking the disk
 
@@ -248,9 +290,8 @@ single question.**
 
 - [ ] Read a Zip disk, a USB stick and a USB floppy. None should stop with "could
       not tell exactly how big".
-- [ ] ADI doesn't lock a disk on Windows while reading it. Read the same Zip disk
-      twice, once with an Explorer window open on it. The SHA-256 of the two images
-      (in the receipts) should match.
+- [ ] Read the same Zip disk twice, once with an Explorer window open on it. The
+      SHA-256 of the two images (in the receipts) should match.
 
 ## Linux, the built app
 

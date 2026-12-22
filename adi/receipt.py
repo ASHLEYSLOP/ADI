@@ -55,6 +55,12 @@ STOPPED = {
 }
 
 
+TIME_LIMIT = (
+    "ADI spends at most {} on parts of a disk that won't read, and this disk took all "
+    "of it. Everything it had read by then was kept."
+)
+
+
 def field(name, text):
     """A receipt line, "Name:" then `text`, wrapped to fit and lined up."""
     return textwrap.wrap(text, width=79, initial_indent=f"{name:<15}", subsequent_indent=" " * 15)
@@ -65,7 +71,8 @@ def write_receipt(folder, info, on_progress=None):
     os, attempts (list of (title, status, note, how it ended: "", "stopped" or
     "skipped")), problem (bool), missing (what the image lacks, in words, or ""),
     decoded (for a flux image, what adi.floppy.check found, or None), access (how
-    ADI got the disk to itself, in words, or ""),
+    ADI got the disk to itself, in words, or ""), time_limit (how long ADI spent on parts
+    that wouldn't read, in words, if that was as long as it may, or ""),
     and if ADI was stopped, stopped (a STOPPED key) and error (for "error")."""
     files = list_files(folder)
     total = sum(os.path.getsize(full) for _, full in files) or 1
@@ -129,6 +136,8 @@ def write_receipt(folder, info, on_progress=None):
                 f"Result:        INCOMPLETE. About {human_size(info['bad_bytes']) or 'some'}"
                 " could not be read; those parts are filled with zeros."
             )
+        if info.get("time_limit"):
+            lines += field("Time limit:", TIME_LIMIT.format(info["time_limit"]))
         if info.get("decoded"):
             lines += field("Decoded:", floppy.in_words(info["decoded"]))
     lines += ["", "Methods tried, in order:"]

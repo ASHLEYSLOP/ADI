@@ -88,3 +88,5 @@ urllib3==2.8.0
     #   requests
 uv==0.13.13
     # via -r requirements-dev.in
+zizmor==1.33.1
+    # via -r requirements-dev.in

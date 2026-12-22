@@ -9,7 +9,7 @@ import time
 import pytest
 
 from adi import methods
-from adi.common import Cancelled, Target
+from adi.common import Cancelled, Target, TimeLimit
 from adi.methods import GreaseweazleRead, run_tool
 from adi.worker import Job
 from tests.test_worker import FakeLink
@@ -35,6 +35,37 @@ def test_a_tool_that_goes_quiet_is_stopped_and_the_log_says_so(tmp_path):
     with open(log, encoding="utf-8") as f:
         text = f.read()
     assert text.startswith("T0.0") and "ADI error: stopped responding" in text
+
+
+def test_a_tool_is_stopped_at_the_time_limit_and_its_last_words_kept(tmp_path):
+    # redumper says what it couldn't read when it's stopped, which the receipt needs.
+    job, log = make_job(tmp_path), tmp_path / "log.txt"
+    job.retries.limit = 0.5
+    job.retries.start()
+    script = """
+import signal, time
+signal.signal(signal.SIGINT, signal.default_int_handler)  # off if the tests run in the background
+print("reading", flush=True)
+try:
+    time.sleep(30)
+finally:
+    print("last words", flush=True)
+"""
+    began = time.monotonic()
+    with pytest.raises(TimeLimit):
+        run_tool(job, tool(script), str(log))
+    assert time.monotonic() - began < 10 and job.retries.reached
+    assert log.read_text().startswith("reading")
+    if os.name != "nt":  # Windows has no Ctrl-C for a windowless process
+        assert "last words" in log.read_text()
+
+
+def test_a_tool_that_doesnt_read_the_disk_isnt_limited(tmp_path):
+    job = make_job(tmp_path)
+    job.retries.limit = 0
+    job.retries.start()
+    script = "import time; time.sleep(0.5)"
+    assert run_tool(job, tool(script), str(tmp_path / "log.txt"), limited=False) == 0
 
 
 def test_a_tool_that_keeps_talking_isnt_stopped(tmp_path):

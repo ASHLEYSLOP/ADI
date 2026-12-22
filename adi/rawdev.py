@@ -67,6 +67,9 @@ class PosixDevice:
         except Exception:
             os.close(self.fd)
             raise
+        # The whole disk's size. On Windows it can be more than what's being read (one
+        # partition: winapi.RawWinDevice); here it's always the whole disk.
+        self.disk_size = self.size
 
     def _geometry(self, kind):
         st = os.fstat(self.fd)

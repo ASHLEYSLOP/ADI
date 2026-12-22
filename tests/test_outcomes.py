@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from adi import disc, methods, worker
-from adi.common import APP_NAME, VERSION, Cancelled, DiskGone, Target, UserError
+from adi.common import APP_NAME, VERSION, Cancelled, DiskGone, Target, TimeLimit, UserError
 from adi.disc import Layout
 from adi.floppy import NO_FORMAT, Decoded, make_test_disk
 from adi.methods import (
@@ -31,6 +31,7 @@ from adi.methods import (
     RescueCopy,
 )
 from adi.receipt import RECEIPT_NAME, write_receipt
+from adi.rescue import RetryClock
 from adi.worker import Job, best_of, finalize, needed_space, orchestrate, run_job
 from tests.test_disc import DATA_ONLY_CUE, MIXED_MODE_CUE
 from tests.test_rescue import FakeDevice, make
@@ -231,28 +232,49 @@ def test_redumper_errors_then_refine_and_split_work(tmp_path, monkeypatch, redum
     assert steps == ["disc", "refine", "split"] and outcome.status == "complete"
 
 
+def redumper_log(what, scsi, c2, unit=" samples"):
+    """The summary redumper b778 prints after a pass (cd_dump.ixx; dvd_dump.ixx has no unit)."""
+    second = "C2" if unit else "EDC"
+    return f"{what}: \n  SCSI: {scsi}{unit}\n  {second}: {c2}{unit}\n"
+
+
 def test_redumper_force_split_is_partial_with_error_samples(tmp_path, monkeypatch, redumper):
-    log = "SCSI: 3 samples\nC2: 1 samples\nerror: SCSI/read/data errors detected\nSCSI: 10 samples\nC2: 5 samples\n"
+    log = redumper_log("media errors", 10, 5) + "error: SCSI/read/data errors detected\n"
     outcome, steps, _, _ = run_redumper(
         tmp_path, monkeypatch, dump_only(1, log), nothing(0), nothing(1), image_step(1)
     )
     assert steps == ["disc", "refine", "split", "split"]
     assert outcome.status == "partial" and outcome.bad_bytes == (10 + 5) * 4
-    assert outcome.note == "error: SCSI/read/data errors detected"
+    assert outcome.note == (
+        "media errors: SCSI: 10 samples / error: SCSI/read/data errors detected"
+    )
     assert outcome.description.endswith("; some sectors had read errors (split with --force-split)")
 
 
-def test_redumper_partial_counts_what_refine_left_unread(tmp_path, monkeypatch, redumper):
-    disc_log = "SCSI: 10 samples\nC2: 5 samples\n"
+@pytest.mark.parametrize(
+    "got_back, unread, unit, each",
+    [
+        ((4, 1), 600 + 300 - 5 - 100, " samples", 4),
+        ((0, 0), 600 + 300 - 100, " samples", 4),  # nothing more: not "one sector"
+        ((4, 1), 600 + 300 - 5 - 100, "", 2048),  # a DVD's are sectors
+    ],
+)
+def test_redumper_partial_counts_what_refine_left_unread(
+    tmp_path, monkeypatch, redumper, got_back, unread, unit, each
+):
+    # Going over the bad parts, redumper says how much it got back, not what's left. It
+    # does that once as part of "disc", then again when ADI asks it to refine.
+    disc_log = redumper_log("media errors", 600, 300, unit)
+    disc_log += redumper_log("correction statistics", 100, 0, unit)
 
-    def refine(cmd, log_path):  # refine got most of it back
-        write(log_path, "SCSI: 0 samples\nC2: 2 samples\n")
+    def refine(cmd, log_path):
+        write(log_path, redumper_log("correction statistics", got_back[0], got_back[1], unit))
         return 0
 
     outcome, _, _, _ = run_redumper(
         tmp_path, monkeypatch, dump_only(1, disc_log), refine, nothing(1), image_step(1)
     )
-    assert outcome.status == "partial" and outcome.bad_bytes == 2 * 4
+    assert outcome.status == "partial" and outcome.bad_bytes == unread * each
 
 
 def test_redumper_force_split_with_no_counts_assumes_one_sector(tmp_path, monkeypatch, redumper):
@@ -279,8 +301,8 @@ def test_redumper_split_that_never_makes_an_image_is_failed(tmp_path, monkeypatc
 # ---------------------------------------------------------------- ADI's copier
 
 
-def run_rescue(tmp_path, monkeypatch, dev):
-    monkeypatch.setattr(methods.rawdev, "device_path", lambda target, variant="primary": "unused")
+def run_rescue(tmp_path, monkeypatch, dev, path="unused"):
+    monkeypatch.setattr(methods.rawdev, "device_path", lambda target, variant="primary": path)
     monkeypatch.setattr(methods.rawdev, "open_device", lambda path, kind: dev)
     out = out_dir(tmp_path)
     return RescueCopy().run(make_job(tmp_path), out), out
@@ -297,6 +319,250 @@ def test_rescue_copy_that_reads_nothing_is_failed_and_leaves_no_image(tmp_path, 
     outcome, out = run_rescue(tmp_path, monkeypatch, FakeDevice(make(512 * 8), bad=range(8)))
     assert outcome.status == "failed" and outcome.note == "no sector of unused could be read"
     assert os.listdir(out) == []
+
+
+ONE_PARTITION = (
+    "This is only the disk's E: partition. The rest of the disk (about 1.0 MB, with its "
+    "partition table) isn't in it."
+)
+
+
+@pytest.mark.parametrize(
+    "bad, missing",
+    [
+        ((), ONE_PARTITION),
+        (
+            {3, 4},
+            f"{ONE_PARTITION} About 1.0 KB of the partition couldn't be read either; "
+            "those parts are filled with zeros.",
+        ),
+    ],
+)
+def test_a_copy_of_one_partition_isnt_complete(tmp_path, monkeypatch, bad, missing):
+    # Windows' second way in reads the drive letter: one partition of a partitioned disk.
+    dev = FakeDevice(make(512 * 64), bad=bad)
+    dev.disk_size += 1_048_576
+    outcome, _ = run_rescue(tmp_path, monkeypatch, dev, "\\\\.\\E:")
+    assert outcome.status == "partial" and outcome.missing == missing
+    assert outcome.bad_bytes == 1_048_576 + len(bad) * 512
+
+
+def test_a_drive_letter_that_is_the_whole_disk_is_complete(tmp_path, monkeypatch):
+    # A floppy, or a card with no partition table.
+    outcome, _ = run_rescue(tmp_path, monkeypatch, FakeDevice(make(512 * 64)), "\\\\.\\E:")
+    assert outcome.status == "complete" and not outcome.missing
+
+
+def test_a_whole_disk_copy_with_little_unread_beats_a_copy_of_one_partition(tmp_path, monkeypatch):
+    whole = Outcome("partial", bad_bytes=4096)
+    dev = FakeDevice(make(512 * 64))
+    dev.disk_size += 1_048_576
+    one, _ = run_rescue(tmp_path, monkeypatch, dev, "\\\\.\\E:")
+    assert best_of([whole, one]) is whole
+
+
+def test_a_copy_of_one_partition_stopped_partway_says_both(tmp_path, monkeypatch):
+    dev = FakeDevice(make(512 * 1024))
+    dev.disk_size += 1_048_576
+    monkeypatch.setattr(methods.rawdev, "device_path", lambda *a: "\\\\.\\E:")
+    monkeypatch.setattr(methods.rawdev, "open_device", lambda path, kind: dev)
+    job, out, copier = make_job(tmp_path), out_dir(tmp_path), RescueCopy("alternate")
+    real_read = dev.read_at
+
+    def read_at(offset, length):
+        if offset:
+            job.link.cancel.set()
+        return real_read(offset, length)
+
+    dev.read_at = read_at  # type: ignore[method-assign]
+    with pytest.raises(Cancelled):
+        copier.run(job, out)
+    outcome = copier.stopped(job, out)
+    assert outcome.missing.startswith(f"{ONE_PARTITION} It was stopped at sector 256 of 1,024")
+    assert outcome.bad_bytes == 1_048_576 + 768 * 512
+
+
+# ---------------------------------------------------------------- the time limit on retries
+
+
+class Clock:
+    """A clock that only moves when it's told to."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+def limited_job(tmp_path, limit, kind="removable"):
+    job, clock = make_job(tmp_path, kind), Clock()
+    job.retries = RetryClock(limit, clock)
+    return job, clock
+
+
+def slow_disk(clock, sectors, bad, seconds):
+    """A disk whose bad reads each take the drive `seconds`."""
+    dev = FakeDevice(make(512 * sectors), bad=bad)
+    read = dev.read_at
+
+    def read_at(offset, length):
+        try:
+            return read(offset, length)
+        except OSError:
+            clock.now += seconds
+            raise
+
+    dev.read_at = read_at  # type: ignore[method-assign]
+    return dev
+
+
+def test_the_copier_stops_retrying_at_the_time_limit_and_keeps_what_it_read(tmp_path, monkeypatch):
+    # The first 128 sectors are read as one chunk. Tried one by one, all but 2-9 read.
+    job, clock = limited_job(tmp_path, limit=50)
+    dev = slow_disk(clock, 1024, set(range(2, 10)), seconds=10)
+    monkeypatch.setattr(methods.rawdev, "device_path", lambda *a: "disk")
+    monkeypatch.setattr(methods.rawdev, "open_device", lambda path, kind: dev)
+    later = Scripted("later", Outcome("complete"))
+    best, attempts = orchestrate(job, [RescueCopy(), later])
+    # Trying 2-6 again took the 50 s. Trying each sector once came first, so doesn't count.
+    assert best.status == "partial" and best.bad_bytes == 8 * 512
+    assert best.missing == (
+        "8 sectors couldn't be read (it was stopped while trying them again). "
+        "They're filled with zeros."
+    )
+    assert not later.ran and attempts[1].skipped
+    assert attempts[1].note == "the time for hard-to-read parts was used up"
+    with open(os.path.join(best.dir, "GAME.img"), "rb") as f:
+        image = f.read()
+    assert image[:1024] == dev.data[:1024] and image[10 * 512 :] == dev.data[10 * 512 :]
+
+
+def test_a_first_try_at_each_sector_isnt_limited(tmp_path, monkeypatch):
+    job, clock = limited_job(tmp_path, limit=50)
+    dev = slow_disk(clock, 1024, {0, 200, 400, 600, 800, 1000}, seconds=10)
+    monkeypatch.setattr(methods.rawdev, "device_path", lambda *a: "disk")
+    monkeypatch.setattr(methods.rawdev, "open_device", lambda path, kind: dev)
+    best, _ = orchestrate(job, [RescueCopy()])
+    # Six bad chunks took 60 s and their six bad sectors 60 s, before the 50 s began.
+    assert job.retries.reached and best.bad_bytes == 6 * 512
+
+
+def test_good_sectors_are_kept_when_an_earlier_method_used_up_the_time(tmp_path, monkeypatch):
+    # redumper took the whole 2 hours and made no image.
+    job, clock = limited_job(tmp_path, limit=50)
+    job.retries.spent, job.retries.reached = 50, True
+    dev = slow_disk(clock, 1024, {5, 300, 900}, seconds=10)
+    monkeypatch.setattr(methods.rawdev, "device_path", lambda *a: "disk")
+    monkeypatch.setattr(methods.rawdev, "open_device", lambda path, kind: dev)
+    best, _ = orchestrate(job, [Scripted("redumper", Outcome("failed")), RescueCopy()])
+    assert best.status == "partial" and best.bad_bytes == 3 * 512
+
+
+def test_with_a_copy_already_every_try_at_a_sector_is_limited(tmp_path, monkeypatch):
+    job, clock = limited_job(tmp_path, limit=50)
+    dev = slow_disk(clock, 1024, set(range(2, 10)), seconds=10)
+    monkeypatch.setattr(methods.rawdev, "device_path", lambda *a: "disk")
+    monkeypatch.setattr(methods.rawdev, "open_device", lambda path, kind: dev)
+    copy = Scripted("first", Outcome("partial", bad_bytes=512))
+    best, attempts = orchestrate(job, [copy, RescueCopy()])
+    assert best is attempts[0] and attempts[1].stopped and clock.now == 50
+
+
+def test_only_ddrescues_retrying_counts_towards_the_limit(tmp_path, monkeypatch):
+    job, clock = limited_job(tmp_path, limit=100)
+
+    def run_tool(job, cmd, log_path, parse):
+        for step in ("Copying non-tried", "Trimming failed", "Scraping failed", "Retrying bad"):
+            parse(f"{step} blocks... Pass 1 (forwards)")
+            clock.now += 60
+        job.retries.stop()
+        return ddrescue_step(0, BAD_MAP)(cmd, log_path)
+
+    monkeypatch.setattr(methods, "run_tool", run_tool)
+    Ddrescue().run(job, out_dir(tmp_path))
+    assert job.retries.spent == 60
+
+
+class TakesTime(Method):
+    """A method that reads for `seconds`, saving as it goes."""
+
+    def __init__(self, ident, clock, seconds, result):
+        self.id = self.title = ident
+        self.clock, self.seconds, self.result = clock, seconds, result
+
+    def run(self, job, out):
+        write(os.path.join(out, "GAME.img"), b"some")
+        self.clock.now += self.seconds
+        job.retries.check()
+        return self.result
+
+
+def test_reading_the_disk_again_counts_towards_the_limit(tmp_path):
+    job, clock = limited_job(tmp_path, limit=100)
+    first = TakesTime("first", clock, 1000, Outcome("partial", bad_bytes=512))
+    again = TakesTime("again", clock, 60, Outcome("partial", bad_bytes=1024))
+    third = TakesTime("third", clock, 60, Outcome("complete"))
+    fourth = Scripted("fourth", Outcome("complete"))
+    best, attempts = orchestrate(job, [first, again, third, fourth])
+    assert best is attempts[0] and not fourth.ran
+    assert [(a.stopped, a.skipped) for a in attempts] == [
+        (False, False),
+        (False, False),
+        (True, False),
+        (False, True),
+    ]
+    assert os.listdir(attempts[2].dir) == ["GAME.img"]  # what it read is kept too
+
+
+def test_without_a_copy_yet_the_next_method_still_gets_its_first_pass(tmp_path):
+    job, clock = limited_job(tmp_path, limit=100)
+    job.retries.reached = True
+    second = TakesTime("second", clock, 1000, Outcome("partial", bad_bytes=512))
+    best, _ = orchestrate(job, [Scripted("first", Outcome("failed")), second])
+    assert best.method is second
+
+
+def out_of_time(step):
+    """A tool that was stopped at the time limit after doing `step`."""
+
+    def stopped(cmd, log_path):
+        step(cmd, log_path)
+        raise TimeLimit()
+
+    return stopped
+
+
+def test_redumper_out_of_time_makes_an_image_from_what_it_read(tmp_path, monkeypatch, redumper):
+    log = redumper_log("media errors", 600, 300) + redumper_log("correction statistics", 5, 100)
+    outcome, steps, tools, _ = run_redumper(
+        tmp_path, monkeypatch, out_of_time(dump_only(1, log)), image_step(0)
+    )
+    # No more going over the bad parts, and a forced split even exits 0: never COMPLETE.
+    assert steps == ["disc", "split"] and "--force-split" in tools.calls[1]
+    assert outcome.status == "partial" and outcome.bad_bytes == (900 - 105) * 4
+
+
+def test_redumper_out_of_time_in_its_second_go_makes_an_image_too(tmp_path, monkeypatch, redumper):
+    outcome, steps, _, _ = run_redumper(
+        tmp_path, monkeypatch, dump_only(1), out_of_time(nothing(0)), image_step(0)
+    )
+    assert steps == ["disc", "refine", "split"] and outcome.status == "partial"
+
+
+def test_only_redumpers_going_over_bad_parts_counts_towards_the_limit(tmp_path):
+    job, clock = limited_job(tmp_path, limit=100, kind="optical")
+    parse = Redumper()._parser(job)
+    for step, seconds in (("DUMP", 1000), ("REFINE", 60), ("SPLIT", 1000), ("END", 0)):
+        parse(f"*** {step} (time check: 0s)")
+        clock.now += seconds
+    assert job.retries.spent == 60 and job.retries.since is None
+
+
+def test_ddrescue_out_of_time_says_whats_missing_from_its_map(tmp_path, monkeypatch):
+    monkeypatch.setattr(methods, "run_tool", Tools(out_of_time(ddrescue_step(1, BAD_MAP))))
+    outcome = Ddrescue().run(make_job(tmp_path), out_dir(tmp_path))
+    assert (outcome.status, outcome.bad_bytes) == ("partial", 0x400)
 
 
 # ---------------------------------------------------------------- hdiutil, cdrdao, ddrescue, dd
@@ -479,7 +745,9 @@ def worker_env(tmp_path, monkeypatch):
     return work, ejected, remounted
 
 
-ARGS = argparse.Namespace(work_parent="", dev_fail="", uid=-1, gid=-1, allow_virtual=False)
+ARGS = argparse.Namespace(
+    work_parent="", dev_fail="", dev_retry_limit=7200, uid=-1, gid=-1, allow_virtual=False
+)
 FLOPPY = Target(kind="flux", id="/dev/ttyACM0", name="Floppy (Greaseweazle)", size=0)
 
 
@@ -550,6 +818,21 @@ class Writes(Scripted):
 
 
 ZIP = Target(kind="removable", id="disk9", name="Zip disk", label="GAME", size=100_000)
+
+
+def test_the_receipt_says_the_time_limit_was_reached(tmp_path):
+    job, clock = limited_job(tmp_path, limit=7200)
+    first = TakesTime("first", clock, 60, Outcome("partial", bad_bytes=512))
+    again = TakesTime("again", clock, 7200, Outcome("complete"))
+    best, attempts = orchestrate(job, [first, again])
+    _, final, _ = finalize(job, best, attempts, datetime.datetime(2026, 12, 3, 14, 22))
+    with open(os.path.join(final, RECEIPT_NAME), encoding="utf-8") as f:
+        receipt = " ".join(f.read().split())
+    assert (
+        "Time limit: ADI spends at most 2 hours on parts of a disk that won't read, and "
+        "this disk took all of it. Everything it had read by then was kept."
+    ) in receipt
+    assert "2. again: stopped partway" in receipt
 
 
 def receipt_of(work, result):

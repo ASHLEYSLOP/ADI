@@ -12,7 +12,7 @@ import os
 import time
 from dataclasses import dataclass, field
 
-from adi.common import DiskGone
+from adi.common import DiskGone, TimeLimit
 
 # Errors that mean "the disk or drive is gone", as opposed to "this sector is bad".
 _GONE_ERRNOS = {errno.ENXIO, errno.ENODEV, getattr(errno, "ENOMEDIUM", 123)}
@@ -29,6 +29,40 @@ def _is_gone(err):
 # the disk was taken out.
 GONE_AFTER_SECONDS = 20
 RETRY_PAUSE_SECONDS = 2
+
+
+# How long ADI may spend, over a whole job, on parts of a disk that won't read. Each one
+# can take the drive seconds to give up on, so without a limit a badly scratched CD could
+# take days. Until there's a copy, trying each sector once isn't limited: that's what gets
+# the most back, and a good sector next to a bad one is only read on its own.
+RETRY_LIMIT = 2 * 60 * 60  # seconds
+
+
+class RetryClock:
+    """Adds up the time spent on parts that won't read, by every method of a job: going
+    over them again, and reading the whole disk again another way when there's already a
+    copy with parts missing."""
+
+    def __init__(self, limit=RETRY_LIMIT, now=time.monotonic):
+        self.limit, self.now = limit, now
+        self.spent = 0.0
+        self.since: float | None = None  # when it was last started, if it's running
+        self.reached = False  # a read was cut short
+
+    def start(self):
+        if self.since is None:
+            self.since = self.now()
+
+    def stop(self):
+        if self.since is not None:
+            self.spent += self.now() - self.since
+            self.since = None
+
+    def check(self):
+        """Raises TimeLimit if it's running and the time is up."""
+        if self.since is not None and self.spent + self.now() - self.since >= self.limit:
+            self.reached = True
+            raise TimeLimit()
 
 
 @dataclass
@@ -101,11 +135,14 @@ def rescue_copy(
     chunk_bytes=64 * 1024,
     retries=3,
     result=None,
+    on_retry=None,
 ):
     """Copies `dev` (with .size, .sector_size and .read_at) into the file `out_path`.
 
     Returns a RescueResult. Pass one in as `result` to see what was read even if the
-    copy is stopped partway (Cancelled, DiskGone): it's kept up to date as it goes.
+    copy is stopped partway (Cancelled, TimeLimit, DiskGone): it's kept up to date as it
+    goes. `on_retry` is called once every sector has been tried on its own (or read in a
+    chunk), before the ones that still won't read are tried again.
     """
     result = RescueResult() if result is None else result
     result.sector_size = ss = dev.sector_size
@@ -147,6 +184,8 @@ def rescue_copy(
         for round_ in range(1 + retries):
             if not result.bad:
                 break
+            if round_ == 1 and on_retry:
+                on_retry()
             todo, result.bad = result.bad, []
             for i, s in enumerate(todo):
                 try:

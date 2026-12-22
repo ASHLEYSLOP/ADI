@@ -40,6 +40,7 @@ from adi.common import (
 # and ADI_DEV_FAIL=rescue,hdiutil makes those methods fail so the fallbacks run.
 ALLOW_VIRTUAL = os.environ.get("ADI_DEV_ALLOW_VIRTUAL") == "1"
 DEV_FAIL = os.environ.get("ADI_DEV_FAIL", "")
+DEV_RETRY_LIMIT = os.environ.get("ADI_DEV_RETRY_LIMIT", "")
 
 log = logging.getLogger(__name__)
 
@@ -87,6 +88,9 @@ TEXT = {
     "busy_app_why": "{app} is using this disk ({why}).",
     "busy": "I only read the disk, so taking over won't change it. Anything {app} was "
     "saving to the disk could be lost.",
+    # Windows never forces: the app keeps the disk, and can go on changing it.
+    "busy_windows": "It's best to close {app} first. I can read the disk anyway, but the "
+    "copy could be damaged if {app} changes something.",
     "anyway": "Image anyway",
     "retry": "Try again",
     "cancel": "Cancel",
@@ -620,6 +624,8 @@ class App:
             args.append("--allow-virtual")
         if DEV_FAIL:
             args += ["--dev-fail", DEV_FAIL]
+        if DEV_RETRY_LIMIT:
+            args += ["--dev-retry-limit", DEV_RETRY_LIMIT]
         # A Greaseweazle is a USB serial device: no admin needed, except on Linux.
         need_admin = (target.kind != "flux" or IS_LINUX) and not target.extra.get("virtual")
         if elevate.will_ask(need_admin):
@@ -825,7 +831,7 @@ class App:
         self.question = msg.get("id")
         self.hide_stop()  # Cancel is in the question
         self.say(head)
-        self.show_question(head, TEXT["busy"].format(app=app))
+        self.show_question(head, TEXT["busy_windows" if IS_WIN else "busy"].format(app=app))
 
     def answer_busy(self, choice):
         """One of the question's buttons: "anyway", "retry" or "cancel"."""
