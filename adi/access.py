@@ -499,12 +499,14 @@ def take_mac_disc(target):
     disk = MacDisk(target)
     disk.guard()
     answer = disk.let_go(TRY_AT_LEAST)
-    if answer.free:
-        return Access("let go normally", disk)
     who = names([judge(h) for h in answer.holders])
-    if disk.force():
-        return Access(f"taken{' from ' + who if who else ''} (a disc can't be changed)", disk)
-    return Access("macOS wouldn't let go, so it was read while in use", disk)
+    if answer.free:
+        words = "let go normally"
+    elif disk.force():
+        words = f"taken{' from ' + who if who else ''} (a disc can't be changed)"
+    else:
+        words = "macOS wouldn't let go, so it was read while in use"
+    return Access(words + ("" if disk.guarded else NOT_GUARDED), disk)
 
 
 # ---------------------------------------------------------------- Windows

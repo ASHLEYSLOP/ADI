@@ -580,6 +580,14 @@ def test_a_disc_is_taken_at_once(monkeypatch):
     assert len(mac.unmounts()) == 2
 
 
+def test_if_mounting_a_disc_cant_be_blocked_the_receipt_says_so_too(monkeypatch):
+    block_mounts(monkeypatch, Mac(monkeypatch, [(0, UNMOUNTED)]), works=False)
+    got = access.take_mac_disc(Target(kind="optical", id="disk7", name="CD"))
+    assert got.words == (
+        "let go normally; ADI couldn't keep the computer from opening it again during the read"
+    )
+
+
 # ---------------------------------------------------------------- asking the window
 
 
