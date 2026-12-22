@@ -165,8 +165,12 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: Linux
-      - name: Install a screen to show the window on
-        run: dnf install -y --setopt=install_weak_deps=False tar gzip util-linux xorg-x11-server-Xvfb xorg-x11-xauth
+      # The container has no fonts, and Tk can't open a window without one. This is the font
+      # a Fedora desktop comes with.
+      - name: Install a screen to show the window on, and a font
+        run: >-
+          dnf install -y --setopt=install_weak_deps=False tar gzip util-linux
+          xorg-x11-server-Xvfb xorg-x11-xauth fontconfig google-noto-sans-vf-fonts
       - name: Self-test
         run: |
           tar xzf ./*.tar.gz
@@ -177,6 +181,7 @@ jobs:
         run: |
           STATUS=0
           timeout 10 xvfb-run --auto-servernum ./ashleys-disk-imager/ashleys-disk-imager || STATUS=$?
+          cat ~/.local/state/adi/ADI.log || true  # says why, if it didn't open
           test "$STATUS" = 124  # still open when the time was up
 
   release:
