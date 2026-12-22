@@ -509,6 +509,70 @@ def test_a_disk_that_wasnt_mounted_isnt_mounted_afterwards(monkeypatch):
     assert ["diskutil", "mountDisk", "disk7"] not in mac.ran
 
 
+class Block:
+    """Stands in for macapi.MountBlock, noting what happens in what order."""
+
+    def __init__(self, happened, works=True):
+        self.happened, self.works = happened, works
+
+    def __call__(self, name):
+        self.happened.append(f"made for {name}")
+        return self
+
+    def start(self):
+        self.happened.append("on")
+        return self.works
+
+    def stop(self):
+        self.happened.append("off")
+
+
+def block_mounts(monkeypatch, mac, works=True):
+    """Makes `mac` note its diskutil commands among what the block does."""
+    happened: list[str] = []
+    monkeypatch.setattr(access, "MountBlock", Block(happened, works))
+    real = access.run_quiet
+
+    def run_quiet(cmd, timeout=60):
+        if cmd[0] == "diskutil" and cmd[1] in ("unmountDisk", "mountDisk"):
+            happened.append(cmd[1])
+        return real(cmd, timeout)
+
+    monkeypatch.setattr(access, "run_quiet", run_quiet)
+    return happened
+
+
+def test_macos_is_kept_from_mounting_the_disk_until_adi_is_done(monkeypatch):
+    happened = block_mounts(monkeypatch, Mac(monkeypatch, [(0, UNMOUNTED)]))
+    got, _ = take(Asker(), MacDisk(FLOPPY))
+    got.finish(ejected=False)
+    # On before the disk is let go of, and off before it's mounted again.
+    assert happened == ["made for disk7", "on", "unmountDisk", "off", "mountDisk"]
+    assert got.words == "let go normally"
+
+
+def test_if_mounting_cant_be_blocked_the_disk_is_read_and_the_receipt_says_so(monkeypatch):
+    block_mounts(monkeypatch, Mac(monkeypatch, [(0, UNMOUNTED)]), works=False)
+    got, _ = take(Asker(), MacDisk(FLOPPY))
+    assert got.words == (
+        "let go normally; ADI couldn't keep the computer from opening it again during the read"
+    )
+
+
+def test_a_disk_can_be_mounted_again_after_cancel(monkeypatch):
+    happened = block_mounts(monkeypatch, Mac(monkeypatch, [(1, TERMINAL)]))
+    with pytest.raises(Cancelled):
+        take(Asker(["cancel"]), MacDisk(FLOPPY))
+    assert "on" in happened and "off" in happened
+
+
+def test_a_write_protected_disk_isnt_kept_from_mounting(monkeypatch):
+    happened = block_mounts(monkeypatch, Mac(monkeypatch, [], writable=False))
+    got, _ = take(Asker(), MacDisk(FLOPPY))
+    got.finish(ejected=False)
+    assert "on" not in happened and "couldn't keep" not in got.words
+
+
 def test_a_disc_is_taken_at_once(monkeypatch):
     mac = Mac(monkeypatch, [(1, SPOTLIGHT)])
     got = access.take_mac_disc(Target(kind="optical", id="disk7", name="CD"))
@@ -924,6 +988,67 @@ def test_a_write_protected_linux_disk_that_never_mounted_isnt_called_mounted(tmp
     linux.mountinfo.write_text(MOUNTINFO.splitlines(keepends=True)[0])  # only /
     got, _ = take(Asker(), linux.disk(), LINUX_FLOPPY)
     assert got.words == "read as it was, not mounted (the disk can't be written)"
+
+
+class Hold:
+    """Stands in for access.hold_disk: each time, an error number, or 0 to hold it. While
+    it's held, `file` is open."""
+
+    def __init__(self, *errors, meanwhile=None):
+        self.errors, self.meanwhile = list(errors), meanwhile
+        self.file = -1
+
+    def __call__(self, dev):
+        error = self.errors.pop(0)
+        if error:
+            if self.meanwhile:
+                self.meanwhile()
+            raise OSError(error, os.strerror(error))
+        self.file = os.open(os.devnull, os.O_RDONLY)
+        return self.file
+
+    def holding(self):
+        try:
+            os.fstat(self.file)
+        except OSError:
+            return False
+        return True
+
+
+def test_a_linux_disk_is_held_until_adi_is_done(tmp_path, monkeypatch):
+    hold = Hold(0)
+    monkeypatch.setattr(access, "hold_disk", hold)
+    got, _ = take(Asker(), Linux(tmp_path, monkeypatch, {}).disk(), LINUX_FLOPPY)
+    assert got.words == "let go normally" and hold.holding()
+    got.finish(ejected=False)
+    assert not hold.holding()
+
+
+def test_a_linux_disk_mounted_again_before_its_held_is_let_go_of_again(tmp_path, monkeypatch):
+    linux = Linux(tmp_path, monkeypatch, {})
+    hold = Hold(errno.EBUSY, 0, meanwhile=lambda: linux.mountinfo.write_text(MOUNTINFO))
+    monkeypatch.setattr(access, "hold_disk", hold)
+    got, clock = take(Asker(), linux.disk(), LINUX_FLOPPY)
+    assert got.words == "let go normally" and clock.now == 1 and hold.holding()
+    assert linux.unmounted == [DISK + "/inner", DISK] * 2
+    got.finish(ejected=False)
+
+
+def test_a_linux_disk_that_cant_be_held_is_read_and_the_receipt_says_so(tmp_path, monkeypatch):
+    monkeypatch.setattr(access, "hold_disk", Hold(errno.EACCES))
+    got, _ = take(Asker(), Linux(tmp_path, monkeypatch, {}).disk(), LINUX_FLOPPY)
+    assert got.words == (
+        "let go normally; ADI couldn't keep the computer from opening it again during the read"
+    )
+
+
+def test_a_linux_disc_isnt_held(tmp_path, monkeypatch):
+    # cdrdao asks for the drive to itself, so holding it would stop it reading.
+    monkeypatch.setattr(access, "hold_disk", Hold())  # would fail if it were called
+    linux = Linux(tmp_path, monkeypatch, {})
+    disc = Target(kind="optical", id="/dev/sdb", name="CD")
+    disk = access.LinuxDisk(disc, str(linux.proc), str(linux.sys), linux.unmount)
+    assert access.take_linux_disc(disc, disk).words == "let go normally"
 
 
 @pytest.mark.parametrize(

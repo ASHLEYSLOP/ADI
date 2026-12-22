@@ -30,6 +30,8 @@
   the whole disk while it's read, and Linux switches it to read-only rather than force it.
   A Mac checking a disk that was taken out without ejecting is waited for. The
   receipt says how ADI got the disk.
+- **Your computer keeps off the disk while ADI works.** It can't open, check or repair
+  the disk you picked until ADI is done. Other disks aren't affected.
 - ADI won't image the disk it's running from.
 - **Clearer messages** when a failure isn't the disk's fault (Greaseweazle
   firmware, no free space, no permission), when there's no way to read a kind of

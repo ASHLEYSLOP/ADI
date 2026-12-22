@@ -220,6 +220,14 @@ single question.**
       sees an `fsck` process for the disk; from macOS 26 FSKit does the check, and
       ADI asks Disk Arbitration. A small card's check can take under a second, so
       the line may only flash.)
+- [ ] **Kept from mounting** (Mac, Linux): while ADI reads a card or Zip disk, try to mount
+      it (Disk Utility, or your file browser). It should refuse, other disks should still
+      mount, and this one should mount again once ADI is done. On a Mac, note any message
+      macOS puts up. Then end ADI's worker partway through (Activity Monitor or `kill -9`)
+      and check the disk mounts again.
+- [ ] **A FAT disk that needs repair** (Mac): take a floppy or card out without ejecting it,
+      put it back, and click Make Image at once. Its SHA-256 should match an image made with
+      the disk write-protected, if macOS hadn't started its check yet.
 - [ ] **Not busy at all**: a disk that's already unmounted, a partitioned Zip or card,
       and a disk with an odd format (Amiga, Atari, unformatted) that never mounts.
       None should be called busy.

@@ -49,7 +49,8 @@ If you have more than one disk in, ADI asks which one. If something's wrong it s
 like Spotlight or a search indexer, are simply taken over. If a real app is using it, ADI asks:
 **Image anyway**, **Try again** or **Cancel**. ADI only reads, so this never changes the disk. On a
 Mac or Linux, anything that app was saving to it could be lost. On Windows the app keeps the disk,
-and could change it while ADI reads.
+and could change it while ADI reads. While ADI works, your computer can't open or repair that disk.
+It may already have done so when you put the disk in, so write-protect floppies first.
 
 **Stopping:** click **Stop** under the progress bar, or close the window. ADI keeps what it has read
 so far in a folder whose name ends in **CANCELLED**, and its receipt says what's missing. The same

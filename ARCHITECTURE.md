@@ -146,6 +146,10 @@ in `access.py`:
   (`busy_over`) if the app lets go.
 - "Busy" never stops ADI. The receipt's "Disk access:" line says what happened, and
   `Access.finish` puts things back afterwards.
+- Until then the system can't mount the disk again, so it can't check it, repair it or
+  otherwise write to it (`guard`). Only the picked disk is kept, and only by the worker
+  process itself, so nothing is left behind however it ends. If that fails, ADI reads the
+  disk as before and the "Disk access:" line says so.
 
 Each system does it its own way:
 
@@ -155,7 +159,10 @@ Each system does it its own way:
   (`volume_users`, libproc's `proc_listpidspath`, the check Disk Arbitration makes),
   which leaves out a Finder window open on the disk: it only watches, and doesn't
   hold the disk. `lsof` adds which of them are writing.
-  Taking over is `diskutil unmountDisk force`. The disk is mounted again afterwards
+  Taking over is `diskutil unmountDisk force`. From before the first try, for a CD or
+  DVD too, `macapi.MountBlock` answers no when Disk Arbitration asks whether something
+  on the picked drive may be mounted, which comes before macOS checks or repairs it. The
+  drive is told by its device path, which its partitions and APFS volumes share. The disk is mounted again afterwards
   only if it was mounted before ADI asked for it and it's still in (an Amiga or
   unformatted floppy never is).
 - **Windows** (`WinDisk`): a lock on every volume on the disk (`DiskLock`,
@@ -171,15 +178,17 @@ Each system does it its own way:
 - **Linux** (`LinuxDisk`): every mount of the disk and its partitions (from
   `/proc/self/mountinfo`), unmounted with `umount2`, never lazily. What holds it
   comes from `/proc`. Taking over means switching it to read-only, which works while
-  only readers have it open, and is undone afterwards.
+  only readers have it open, and is undone afterwards. Once it's unmounted, ADI holds it
+  open with `O_EXCL` (`hold_disk`), and Linux then refuses to mount it or a partition on
+  it. A udev rule would do that too, but it's a file that would outlive a worker that's
+  killed. A disc isn't held: cdrdao asks for it to itself.
 
 ADI won't image the disk it's running from (`access.runs_from`).
 
 Not done yet, each a separate change:
 
-- Stopping the system mounting disks in the picked drive at all, which would also
-  stop macOS checking (and so writing to) a FAT disk before ADI sees it. That needs
-  new native code.
+- A Mac still checks, and may repair, a disk when it's put in, before you click Make
+  Image: ADI keeps the system off a disk only while it's working on it.
 - If the window has to end a worker that's gone quiet while closing
   (`gui.close_if_stuck`), the disk isn't put back: a Linux disk stays read-only and
   a Mac disk unmounted until it's taken out. Cancel and Stop do put it back.

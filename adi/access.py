@@ -17,6 +17,10 @@ stake is anything another app was saving to it. As Ashley decided:
     keeps trying every 2 seconds while it waits.
 - "Busy" never stops ADI. How it got the disk goes in the receipt's "Disk access:"
   line.
+- From before it first asks until it's done, ADI keeps the system from mounting the disk
+  again, which could check, repair and so change it: guard(). Only this disk, and never
+  past the end of the worker, however it ends. If that can't be done, ADI carries on and
+  the receipt says so.
 
 Each system's part is a class with the same few methods: MacDisk (diskutil),
 WinDisk (a lock on its volumes; it never forces) and LinuxDisk (every mount; read-only
@@ -49,7 +53,7 @@ from adi.common import (
     disk_type,
     run_quiet,
 )
-from adi.macapi import mac_repairing, volume_users
+from adi.macapi import MountBlock, mac_repairing, volume_users
 
 log = logging.getLogger(__name__)
 
@@ -65,6 +69,8 @@ ASK_RETRY = 2  # while the question is open, how often to try again
 # (an Amiga or unformatted floppy never is).
 AS_IS = "read while mounted read-only (the disk can't be written)"
 NOT_MOUNTED = "read as it was, not mounted (the disk can't be written)"
+# Added to that line when the disk was let go of, but couldn't be kept from mounting again.
+NOT_GUARDED = "; ADI couldn't keep the computer from opening it again during the read"
 
 # What a disk's holder is, by program name: the system's own helpers, which are
 # taken over without asking, even while they write (Spotlight keeps its index on the
@@ -235,7 +241,10 @@ def take_disk(job, disk, budget, clock=time.monotonic, sleep=time.sleep):
     back: a Mac disk with several volumes may be part unmounted, and a Windows volume
     opened to lock."""
     try:
-        return get_disk_to_adi(job, disk, budget, clock, sleep)
+        got = get_disk_to_adi(job, disk, budget, clock, sleep)
+        if not disk.guarded:
+            got.words += NOT_GUARDED
+        return got
     except BaseException:
         Access("", disk).finish(ejected=False)
         raise
@@ -245,6 +254,7 @@ def get_disk_to_adi(job, disk, budget, clock, sleep):
     """take_disk(), up to having the disk."""
     if disk.read_only():
         return Access(disk.as_is(), disk)
+    disk.guard()
     began = clock()
     tries = 0
     while True:
@@ -363,6 +373,8 @@ class MacDisk:
         self.id = target.id
         self.virtual = target.extra.get("virtual")  # a disk image, for testing
         self.was_mounted: bool | None = None  # before ADI first asked: what to put back
+        self.guarded = True  # unless guard() can't
+        self._block: MountBlock | None = None
         self._listing: str | None = None
 
     def listing(self):
@@ -404,9 +416,13 @@ class MacDisk:
         code, out = run_quiet(["mount"], timeout=10)
         return code != 0 or bool(mac_mounts(self.ids(), out))
 
+    def guard(self):
+        """Keeps macOS from mounting anything on the disk until finish()."""
+        self.was_mounted = self.mounted()
+        self._block = MountBlock(self.id)
+        self.guarded = self._block.start()
+
     def let_go(self, timeout):
-        if self.was_mounted is None:
-            self.was_mounted = self.mounted()
         code, out = run_quiet(["diskutil", "unmountDisk", self.id], timeout=timeout)
         log.info("diskutil unmountDisk %s: %s %s", self.id, code, out.strip())
         answer = mac_answer(code, out)
@@ -470,14 +486,18 @@ class MacDisk:
         """Mounts the disk again, to show it in Finder, if it was mounted before ADI
         asked for it and it's still in. (Mounting an Amiga or unformatted floppy that
         never was would only bring up macOS's "Initialize…" box.)"""
+        if self._block:
+            self._block.stop()
         if self.was_mounted and not ejected and not self.virtual:
             run_quiet(["diskutil", "mountDisk", self.id])
 
 
 def take_mac_disc(target):
     """A CD or DVD on a Mac: redumper needs it to itself, and taking a disc can't
-    change it, so it's let go of, or taken, with no waiting and no question."""
+    change it, so it's let go of, or taken, with no waiting and no question. macOS is kept
+    from mounting it again when redumper lets go, which would be in the next method's way."""
     disk = MacDisk(target)
+    disk.guard()
     answer = disk.let_go(TRY_AT_LEAST)
     if answer.free:
         return Access("let go normally", disk)
@@ -578,7 +598,11 @@ class WinDisk:
         self.letter = target.id
         self.lock = lock or disk_lock(target)
         self.users = users or windows_users  # what has the volumes at some paths open
+        self.guarded = True  # the lock is the guard, and take() says if there's none
         self.error = 0
+
+    def guard(self):
+        pass
 
     def read_only(self):
         if not IS_WIN:
@@ -653,13 +677,24 @@ def umount(path):
     return 0 if libc.umount2(os.fsencode(path), 0) == 0 else ctypes.get_errno()
 
 
+def hold_disk(dev):
+    """Opens the disk `dev` (/dev/sdb) as ADI's own, and returns the open file. Until
+    it's closed, or the worker ends, Linux won't mount the disk or a partition on it,
+    nor let a checker that asks for it alone (fsck.ext4) have it. Reading it is still
+    open to anyone. Fails while something on it is mounted."""
+    return os.open(dev, os.O_RDONLY | os.O_EXCL)
+
+
 class LinuxDisk:
     """Linux's part: every place the disk (/dev/sdb) or its partitions are mounted.
 
     Each is unmounted plainly (never lazily, which only hides a disk that can still
     be written). If something still has it open, what is comes from /proc, and
     taking it over means switching it to read-only, which works while only readers
-    have it open, rather than forcing."""
+    have it open, rather than forcing.
+
+    Once it's unmounted, ADI keeps it open as its own (hold_disk) until it's done, so
+    that nothing can mount it or a partition on it."""
 
     system = "your computer"
     checking_words = ""
@@ -667,10 +702,14 @@ class LinuxDisk:
     retry_after_check = 0.0
     can_ask = True
 
-    def __init__(self, target, proc="/proc", sysfs="/sys", unmount=umount):
+    def __init__(self, target, proc="/proc", sysfs="/sys", unmount=umount, hold=None):
         self.dev, self.name = target.id, os.path.basename(target.id)
         self.proc, self.sysfs, self.unmount = proc, sysfs, unmount
         self.made_read_only: list[str] = []
+        self.hold = hold or hold_disk
+        self.held: int | None = None  # the disk, open as ADI's own
+        self.guarded = True  # unless it's let go of, but can't be held
+        self.disc = target.kind == "optical"  # can't be changed, and cdrdao needs it itself
 
     def _devices(self):
         """The disk's and its partitions' device numbers (8:16) and paths."""
@@ -723,6 +762,18 @@ class LinuxDisk:
     def checking(self):
         return False
 
+    def guard(self):
+        pass  # it can't be held while it's mounted: _keep() does it, once it isn't
+
+    def _keep(self):
+        """Holds the disk, now that it's not mounted, so it can't be mounted again."""
+        if self.held is None and not self.disc:
+            try:
+                self.held = self.hold(self.dev)
+            except OSError as e:
+                log.warning("couldn't keep %s from being mounted: %s", self.dev, e)
+            self.guarded = self.held is not None
+
     def let_go(self, timeout):
         give_up = False
         for path in self.mounts():
@@ -730,7 +781,12 @@ class LinuxDisk:
             log.info("unmounting %s: %s", path, os.strerror(error) if error else "done")
             if error not in (0, errno.EINVAL, errno.ENOENT, errno.EBUSY):
                 give_up = True  # e.g. not permitted: waiting won't help
-        return Answer(free=not self.mounts(), give_up=give_up)
+        if not self.mounts():
+            self._keep()
+        # Asked again, as it may have been mounted again before ADI held it.
+        free = not self.mounts()
+        self.guarded = self.guarded or not free
+        return Answer(free=free, give_up=give_up)
 
     def let_go_words(self, took):
         return "let go normally" if took < 5 else f"let go after {seconds(took)}"
@@ -804,6 +860,7 @@ class LinuxDisk:
         stays so afterwards."""
         mounted = self.mount_table()
         if not mounted:  # it let go after all
+            self._keep()
             return self.let_go_words(took)
         for path, read_only in mounted:
             if read_only:
@@ -828,6 +885,9 @@ class LinuxDisk:
         return f"switched to read-only {when}, because Linux wouldn't let go of it"
 
     def finish(self, ejected):
+        if self.held is not None:
+            os.close(self.held)
+            self.held = None
         for path in self.made_read_only:  # as it was
             run_quiet(["mount", "-o", "remount,rw", path])
 
