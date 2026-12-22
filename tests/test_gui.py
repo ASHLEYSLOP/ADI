@@ -510,7 +510,8 @@ BUSY = {
 }
 
 
-def test_the_question_names_the_app_using_the_disk():
+def test_the_question_names_the_app_using_the_disk(monkeypatch):
+    monkeypatch.setattr(gui, "IS_WIN", False)
     w = Window()
     w.stop_shown = True
     w.handle(BUSY)
@@ -520,6 +521,17 @@ def test_the_question_names_the_app_using_the_disk():
         "saving to the disk could be lost.",
     )
     assert w.said[-1] == w.asked[0] and not w.stop_shown  # Cancel is in the question
+
+
+def test_on_windows_the_question_says_the_copy_is_whats_at_stake(monkeypatch):
+    # ADI never forces a disk there, so what the app is saving isn't lost.
+    monkeypatch.setattr(gui, "IS_WIN", True)
+    w = Window()
+    w.handle(BUSY)
+    assert w.asked[1] == (
+        "I can read the disk while Terminal has it open, but if it changes something "
+        "meanwhile, the copy could be damaged. The disk itself is safe."
+    )
 
 
 @pytest.mark.parametrize("choice", ["anyway", "retry"])
